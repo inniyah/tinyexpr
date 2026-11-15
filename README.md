@@ -13,9 +13,8 @@ In addition to the standard math operators and precedence, TinyExpr also support
 comparison and logical operators, the standard C math functions, runtime
 binding of variables, and complex numbers.
 
-> This is an altered version of [TinyExpr](https://github.com/codeplea/tinyexpr)
-> by Lewis Van Winkle, with complex number support added. See
-> [Complex numbers](#complex-numbers).
+> A complex-number port of [TinyExpr](https://github.com/codeplea/tinyexpr)
+> by Lewis Van Winkle. See [Complex numbers](#complex-numbers).
 
 ## Features
 

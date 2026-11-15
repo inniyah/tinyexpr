@@ -6,7 +6,7 @@
  *
  * http://CodePlea.com
  *
- * Altered version: complex number support (te_*_complex) added by SifeYassine.
+ * A complex-number port of TinyExpr, by SifeYassine: adds te_*_complex.
  *
  * This software is provided 'as-is', without any express or implied
  * warranty. In no event will the authors be held liable for any damages
