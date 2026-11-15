@@ -4,7 +4,7 @@ LFLAGS = -lm
 
 .PHONY = all clean
 
-all: smoke smoke_pr repl bench example example2 example3
+all: smoke smoke_pr repl bench example example2 example3 example4
 
 
 smoke: smoke.c tinyexpr.c
@@ -33,6 +33,9 @@ example2: example2.o tinyexpr.o
 example3: example3.o tinyexpr.o
 	$(CC) $(CCFLAGS) -o $@ $^ $(LFLAGS)
 
+example4: example4.o tinyexpr.o
+	$(CC) $(CCFLAGS) -o $@ $^ $(LFLAGS)
+
 repl-readline.o: repl.c
 	$(CC) -c -DUSE_READLINE $(CCFLAGS) $< -o $@
 
@@ -40,4 +43,4 @@ repl-readline.o: repl.c
 	$(CC) -c $(CCFLAGS) $< -o $@
 
 clean:
-	rm -f *.o *.exe example example2 example3 bench repl repl-readline smoke_pr smoke
+	rm -f *.o *.exe example example2 example3 example4 bench repl repl-readline smoke_pr smoke

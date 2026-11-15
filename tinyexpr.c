@@ -6,6 +6,8 @@
  *
  * http://CodePlea.com
  *
+ * Altered version: complex number support (te_*_complex) added by SifeYassine.
+ *
  * This software is provided 'as-is', without any express or implied
  * warranty. In no event will the authors be held liable for any damages
  * arising from the use of this software.
@@ -38,6 +40,7 @@ For log = natural log uncomment the next line. */
 #include "tinyexpr.h"
 #include <stdlib.h>
 #include <math.h>
+#include <complex.h>
 #include <string.h>
 #include <stdio.h>
 #include <ctype.h>
@@ -67,18 +70,22 @@ enum {
 
 enum {TE_CONSTANT = 1};
 
+/* Set on the root of an expression from te_compile_complex. */
+enum {TE_FLAG_COMPLEX = 64};
+
 
 typedef struct state {
     const char *next;
     int type;
     int prec;
-    union {double value; const double *bound; const void *function;};
+    union {double value; te_complex cvalue; const double *bound; const void *function;};
     void *context;
 
     const te_variable *lookup;
     int lookup_len;
     int applied_unary;
     int depth;
+    int is_complex;
 } state;
 
 
@@ -192,9 +199,12 @@ static const te_variable functions[] = {
     /* must be in alphabetical order */
     {"abs", fabs,     TE_FUNCTION1 | TE_FLAG_PURE, 0},
     {"acos", acos,    TE_FUNCTION1 | TE_FLAG_PURE, 0},
+    {"acosh", acosh,  TE_FUNCTION1 | TE_FLAG_PURE, 0},
     {"asin", asin,    TE_FUNCTION1 | TE_FLAG_PURE, 0},
+    {"asinh", asinh,  TE_FUNCTION1 | TE_FLAG_PURE, 0},
     {"atan", atan,    TE_FUNCTION1 | TE_FLAG_PURE, 0},
     {"atan2", atan2,  TE_FUNCTION2 | TE_FLAG_PURE, 0},
+    {"atanh", atanh,  TE_FUNCTION1 | TE_FLAG_PURE, 0},
     {"ceil", ceil,    TE_FUNCTION1 | TE_FLAG_PURE, 0},
     {"cos", cos,      TE_FUNCTION1 | TE_FLAG_PURE, 0},
     {"cosh", cosh,    TE_FUNCTION1 | TE_FLAG_PURE, 0},
@@ -221,14 +231,69 @@ static const te_variable functions[] = {
     {0, 0, 0, 0}
 };
 
-static const te_variable *find_builtin(const char *name, int len) {
-    int imin = 0, imax = sizeof(functions) / sizeof(te_variable) - 2;
+
+static te_complex make_complex(double re, double im) {
+    /* Sets the parts directly: re + im * I would turn an infinite im into
+       a NaN real part. */
+    union {te_complex z; double d[2];} u;
+    u.d[0] = re;
+    u.d[1] = im;
+    return u.z;
+}
+
+static te_complex c_pi(void) {return 3.14159265358979323846;}
+static te_complex c_e(void) {return 2.71828182845904523536;}
+static te_complex c_i(void) {return make_complex(0.0, 1.0);}
+static te_complex c_abs(te_complex a) {return cabs(a);}
+static te_complex c_arg(te_complex a) {return carg(a);}
+static te_complex c_re(te_complex a) {return creal(a);}
+static te_complex c_im(te_complex a) {return cimag(a);}
+static te_complex c_log10(te_complex a) {return clog(a) / log(10.0);}
+
+static const te_variable complex_functions[] = {
+    /* must be in alphabetical order */
+    {"abs", c_abs,      TE_FUNCTION1 | TE_FLAG_PURE, 0},
+    {"acos", cacos,     TE_FUNCTION1 | TE_FLAG_PURE, 0},
+    {"acosh", cacosh,   TE_FUNCTION1 | TE_FLAG_PURE, 0},
+    {"arg", c_arg,      TE_FUNCTION1 | TE_FLAG_PURE, 0},
+    {"asin", casin,     TE_FUNCTION1 | TE_FLAG_PURE, 0},
+    {"asinh", casinh,   TE_FUNCTION1 | TE_FLAG_PURE, 0},
+    {"atan", catan,     TE_FUNCTION1 | TE_FLAG_PURE, 0},
+    {"atanh", catanh,   TE_FUNCTION1 | TE_FLAG_PURE, 0},
+    {"conj", conj,      TE_FUNCTION1 | TE_FLAG_PURE, 0},
+    {"cos", ccos,       TE_FUNCTION1 | TE_FLAG_PURE, 0},
+    {"cosh", ccosh,     TE_FUNCTION1 | TE_FLAG_PURE, 0},
+    {"e", c_e,          TE_FUNCTION0 | TE_FLAG_PURE, 0},
+    {"exp", cexp,       TE_FUNCTION1 | TE_FLAG_PURE, 0},
+    {"i", c_i,          TE_FUNCTION0 | TE_FLAG_PURE, 0},
+    {"im", c_im,        TE_FUNCTION1 | TE_FLAG_PURE, 0},
+    {"ln", clog,        TE_FUNCTION1 | TE_FLAG_PURE, 0},
+#ifdef TE_NAT_LOG
+    {"log", clog,       TE_FUNCTION1 | TE_FLAG_PURE, 0},
+#else
+    {"log", c_log10,    TE_FUNCTION1 | TE_FLAG_PURE, 0},
+#endif
+    {"log10", c_log10,  TE_FUNCTION1 | TE_FLAG_PURE, 0},
+    {"pi", c_pi,        TE_FUNCTION0 | TE_FLAG_PURE, 0},
+    {"pow", cpow,       TE_FUNCTION2 | TE_FLAG_PURE, 0},
+    {"re", c_re,        TE_FUNCTION1 | TE_FLAG_PURE, 0},
+    {"sin", csin,       TE_FUNCTION1 | TE_FLAG_PURE, 0},
+    {"sinh", csinh,     TE_FUNCTION1 | TE_FLAG_PURE, 0},
+    {"sqrt", csqrt,     TE_FUNCTION1 | TE_FLAG_PURE, 0},
+    {"tan", ctan,       TE_FUNCTION1 | TE_FLAG_PURE, 0},
+    {"tanh", ctanh,     TE_FUNCTION1 | TE_FLAG_PURE, 0},
+    {0, 0, 0, 0}
+};
+
+static const te_variable *find_builtin(const state *s, const char *name, int len) {
+    const te_variable *table = s->is_complex ? complex_functions : functions;
+    int imin = 0, imax = (s->is_complex ? sizeof(complex_functions) : sizeof(functions)) / sizeof(te_variable) - 2;
 
     while (imax >= imin) {
         const int i = imin + (imax - imin) / 2;
-        int c = strncmp(name, functions[i].name, len);
-        if (!c) c = '\0' - functions[i].name[len];
-        if (c == 0) return functions + i;
+        int c = strncmp(name, table[i].name, len);
+        if (!c) c = '\0' - table[i].name[len];
+        if (c == 0) return table + i;
         if (c > 0) imin = i + 1; else imax = i - 1;
     }
     return 0;
@@ -263,6 +328,15 @@ static double logical_not(double a) {return a == 0.0;}
 static double logical_notnot(double a) {return a != 0.0;}
 static double negate_logical_not(double a) {return -(a == 0.0);}
 static double negate_logical_notnot(double a) {return -(a != 0.0);}
+
+static te_complex c_add(te_complex a, te_complex b) {return a + b;}
+static te_complex c_sub(te_complex a, te_complex b) {return a - b;}
+static te_complex c_mul(te_complex a, te_complex b) {return a * b;}
+static te_complex c_divide(te_complex a, te_complex b) {return a / b;}
+/* Part by part rather than -a, so a zero part stays +0: -1 is -1+0i, just
+   above the branch cut, and sqrt(-1) is i rather than -i. */
+static te_complex c_negate(te_complex a) {return make_complex(0.0 - creal(a), 0.0 - cimag(a));}
+static te_complex c_comma(te_complex a, te_complex b) {(void)a; return b;}
 
 
 /* Powers of ten up to 1e22 are exact doubles, so dividing by one gives a
@@ -372,13 +446,22 @@ static void next_token(state *s) {
         }
 
         if (isdigit((unsigned char)s->next[0]) || s->next[0] == '.') {
-            s->value = parse_number(s);
+            const double value = parse_number(s);
+            if (!s->is_complex) {
+                s->value = value;
+            } else if (s->next[0] == 'i' && !isalnum((unsigned char)s->next[1]) && s->next[1] != '_') {
+                /* Imaginary literal, e.g. 2i, unless the i starts a name. */
+                s->next++;
+                s->cvalue = make_complex(0.0, value);
+            } else {
+                s->cvalue = value;
+            }
         } else if (isalpha((unsigned char)s->next[0])) {
             const char *start = s->next;
             while (isalnum((unsigned char)s->next[0]) || s->next[0] == '_') s->next++;
 
             const te_variable *var = find_lookup(s, start, s->next - start);
-            if (!var) var = find_builtin(start, s->next - start);
+            if (!var) var = find_builtin(s, start, s->next - start);
 
             if (!var) {
                 s->type = TOK_ERROR;
@@ -393,6 +476,10 @@ static void next_token(state *s) {
                 /* Not a type the header defines. */
                 s->type = TOK_ERROR;
             }
+        } else if (s->is_complex && strchr("%!=<>&|", s->next[0])) {
+            /* Comparisons, logic and modulo have no complex meaning. */
+            s->next++;
+            s->type = TOK_ERROR;
         } else {
             switch (s->next++[0]) {
                 case '+': infix(s, add, PREC_SUM); break;
@@ -431,7 +518,7 @@ static te_expr *base(state *s) {
             ret = new_expr(TE_CONSTANT, 0);
             CHECK_NULL(ret);
 
-            ret->value = s->value;
+            if (s->is_complex) ret->cvalue = s->cvalue; else ret->value = s->value;
             next_token(s);
             break;
 
@@ -627,11 +714,31 @@ static te_expr *binary(state *s, int prec) {
 }
 
 
+static void to_complex(te_expr *n) {
+    /* The parser builds operators from the real functions in both modes.
+       Swap in the complex ones; builtins and user functions were already
+       looked up as complex. */
+    static const void *const ops[][2] = {
+        {add, c_add}, {sub, c_sub}, {mul, c_mul}, {divide, c_divide},
+        {pow, cpow}, {negate, c_negate}, {comma, c_comma}
+    };
+    int i;
+    for (i = 0; i < ARITY(n->type); ++i) to_complex(n->parameters[i]);
+    if (!IS_FUNCTION(n->type)) return;
+    for (i = 0; i < (int)(sizeof(ops) / sizeof(*ops)); ++i) {
+        if (n->function == ops[i][0]) {
+            n->function = ops[i][1];
+            return;
+        }
+    }
+}
+
+
 #define TE_FUN(...) ((double(*)(__VA_ARGS__))n->function)
-#define M(e) te_eval(n->parameters[e])
+#define M(e) eval(n->parameters[e])
 
 
-double te_eval(const te_expr *n) {
+static double eval(const te_expr *n) {
     if (!n) return NAN;
 
     switch(TYPE_MASK(n->type)) {
@@ -674,7 +781,72 @@ double te_eval(const te_expr *n) {
 #undef TE_FUN
 #undef M
 
-static void optimize(te_expr *n) {
+
+#define TE_FUN(...) ((te_complex(*)(__VA_ARGS__))n->function)
+#define M(e) eval_complex(n->parameters[e])
+#define C te_complex
+
+
+static te_complex eval_complex(const te_expr *n) {
+    if (!n) return NAN;
+
+    switch(TYPE_MASK(n->type)) {
+        case TE_CONSTANT: return n->cvalue;
+        case TE_VARIABLE: return *n->cbound;
+
+        case TE_FUNCTION0: case TE_FUNCTION1: case TE_FUNCTION2: case TE_FUNCTION3:
+        case TE_FUNCTION4: case TE_FUNCTION5: case TE_FUNCTION6: case TE_FUNCTION7:
+            switch(ARITY(n->type)) {
+                case 0: return TE_FUN(void)();
+                case 1: return TE_FUN(C)(M(0));
+                case 2: return TE_FUN(C, C)(M(0), M(1));
+                case 3: return TE_FUN(C, C, C)(M(0), M(1), M(2));
+                case 4: return TE_FUN(C, C, C, C)(M(0), M(1), M(2), M(3));
+                case 5: return TE_FUN(C, C, C, C, C)(M(0), M(1), M(2), M(3), M(4));
+                case 6: return TE_FUN(C, C, C, C, C, C)(M(0), M(1), M(2), M(3), M(4), M(5));
+                case 7: return TE_FUN(C, C, C, C, C, C, C)(M(0), M(1), M(2), M(3), M(4), M(5), M(6));
+                default: return NAN;
+            }
+
+        case TE_CLOSURE0: case TE_CLOSURE1: case TE_CLOSURE2: case TE_CLOSURE3:
+        case TE_CLOSURE4: case TE_CLOSURE5: case TE_CLOSURE6: case TE_CLOSURE7:
+            switch(ARITY(n->type)) {
+                case 0: return TE_FUN(void*)(n->parameters[0]);
+                case 1: return TE_FUN(void*, C)(n->parameters[1], M(0));
+                case 2: return TE_FUN(void*, C, C)(n->parameters[2], M(0), M(1));
+                case 3: return TE_FUN(void*, C, C, C)(n->parameters[3], M(0), M(1), M(2));
+                case 4: return TE_FUN(void*, C, C, C, C)(n->parameters[4], M(0), M(1), M(2), M(3));
+                case 5: return TE_FUN(void*, C, C, C, C, C)(n->parameters[5], M(0), M(1), M(2), M(3), M(4));
+                case 6: return TE_FUN(void*, C, C, C, C, C, C)(n->parameters[6], M(0), M(1), M(2), M(3), M(4), M(5));
+                case 7: return TE_FUN(void*, C, C, C, C, C, C, C)(n->parameters[7], M(0), M(1), M(2), M(3), M(4), M(5), M(6));
+                default: return NAN;
+            }
+
+        default: return NAN;
+    }
+}
+
+#undef TE_FUN
+#undef M
+#undef C
+
+
+double te_eval(const te_expr *n) {
+    if (n && (n->type & TE_FLAG_COMPLEX)) {
+        const te_complex z = eval_complex(n);
+        return cimag(z) == 0.0 ? creal(z) : NAN;
+    }
+    return eval(n);
+}
+
+
+te_complex te_eval_complex(const te_expr *n) {
+    if (n && (n->type & TE_FLAG_COMPLEX)) return eval_complex(n);
+    return eval(n);
+}
+
+
+static void optimize(te_expr *n, int is_complex) {
     /* Only functions flagged as pure can be folded. Constants and variables
        never carry the flag. */
     if (!IS_PURE(n->type)) return;
@@ -682,24 +854,31 @@ static void optimize(te_expr *n) {
     const int arity = ARITY(n->type);
     int known = 1, i;
     for (i = 0; i < arity; ++i) {
-        optimize(n->parameters[i]);
+        optimize(n->parameters[i], is_complex);
         if (((te_expr*)(n->parameters[i]))->type != TE_CONSTANT) known = 0;
     }
     if (known) {
-        const double value = te_eval(n);
-        te_free_parameters(n);
+        if (is_complex) {
+            const te_complex value = eval_complex(n);
+            te_free_parameters(n);
+            n->cvalue = value;
+        } else {
+            const double value = eval(n);
+            te_free_parameters(n);
+            n->value = value;
+        }
         n->type = TE_CONSTANT;
-        n->value = value;
     }
 }
 
 
-te_expr *te_compile(const char *expression, const te_variable *variables, int var_count, int *error) {
+static te_expr *compile(const char *expression, const te_variable *variables, int var_count, int *error, int is_complex) {
     state s;
     s.next = expression;
     s.lookup = variables;
     s.lookup_len = var_count;
     s.depth = 0;
+    s.is_complex = is_complex;
 
     next_token(&s);
     te_expr *root = binary(&s, PREC_LIST);
@@ -717,9 +896,24 @@ te_expr *te_compile(const char *expression, const te_variable *variables, int va
         return NULL;
     }
 
-    optimize(root);
+    if (is_complex) to_complex(root);
+    optimize(root, is_complex);
+
+    /* Marks the root, so te_eval and te_eval_complex know how to read it. */
+    if (is_complex) root->type |= TE_FLAG_COMPLEX; else root->type &= ~TE_FLAG_COMPLEX;
+
     if (error) *error = 0;
     return root;
+}
+
+
+te_expr *te_compile(const char *expression, const te_variable *variables, int var_count, int *error) {
+    return compile(expression, variables, var_count, error, 0);
+}
+
+
+te_expr *te_compile_complex(const char *expression, const te_variable *variables, int var_count, int *error) {
+    return compile(expression, variables, var_count, error, 1);
 }
 
 
@@ -730,12 +924,23 @@ double te_interp(const char *expression, int *error) {
     return ret;
 }
 
-static void pn (const te_expr *n, int depth) {
+
+te_complex te_interp_complex(const char *expression, int *error) {
+    te_expr *n = te_compile_complex(expression, 0, 0, error);
+    const te_complex ret = n ? eval_complex(n) : NAN;
+    te_free(n);
+    return ret;
+}
+
+static void pn (const te_expr *n, int depth, int is_complex) {
     int i, arity;
     printf("%*s", depth, "");
 
     switch(TYPE_MASK(n->type)) {
-    case TE_CONSTANT: printf("%f\n", n->value); break;
+    case TE_CONSTANT:
+        if (is_complex) printf("%f%+fi\n", creal(n->cvalue), cimag(n->cvalue));
+        else printf("%f\n", n->value);
+        break;
     case TE_VARIABLE: printf("bound %p\n", n->bound); break;
 
     default:
@@ -746,7 +951,7 @@ static void pn (const te_expr *n, int depth) {
          }
          printf("\n");
          for(i = 0; i < arity; i++) {
-             pn(n->parameters[i], depth + 1);
+             pn(n->parameters[i], depth + 1, is_complex);
          }
          break;
     }
@@ -754,5 +959,5 @@ static void pn (const te_expr *n, int depth) {
 
 
 void te_print(const te_expr *n) {
-    pn(n, 0);
+    pn(n, 0, (n->type & TE_FLAG_COMPLEX) != 0);
 }

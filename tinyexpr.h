@@ -37,9 +37,17 @@ extern "C" {
 #endif
 
 
+/* A complex number, as C99 'double complex'. */
+typedef double _Complex te_complex;
+
+
 typedef struct te_expr {
     int type;
-    union {double value; const double *bound; const void *function;};
+    union {
+        double value; const double *bound;
+        te_complex cvalue; const te_complex *cbound;
+        const void *function;
+    };
     void *parameters[];
 } te_expr;
 
@@ -74,6 +82,8 @@ double te_interp(const char *expression, int *error);
 te_expr *te_compile(const char *expression, const te_variable *variables, int var_count, int *error);
 
 /* Evaluates the expression. */
+/* On an expression from te_compile_complex, returns the real part if the
+   result is real, NaN otherwise. */
 double te_eval(const te_expr *n);
 
 /* Prints debugging information on the syntax tree. */
@@ -82,6 +92,22 @@ void te_print(const te_expr *n);
 /* Frees the expression. */
 /* This is safe to call on NULL pointers. */
 void te_free(te_expr *n);
+
+
+/* Complex versions of te_interp, te_compile and te_eval. Values are
+   te_complex, bound variables point to te_complex, custom functions take
+   and return te_complex, and numbers take an 'i' suffix (3+2i). The
+   comparison, logical and % operators and the integer functions are not
+   available. te_free and te_print work on either kind of expression. */
+
+/* Returns NaN on error. */
+te_complex te_interp_complex(const char *expression, int *error);
+
+/* Returns NULL on error. */
+te_expr *te_compile_complex(const char *expression, const te_variable *variables, int var_count, int *error);
+
+/* Evaluates an expression from either compile function. */
+te_complex te_eval_complex(const te_expr *n);
 
 
 #ifdef __cplusplus

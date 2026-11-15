@@ -27,6 +27,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <complex.h>
 #include <limits.h>
 #include <locale.h>
 #include "minctest.h"
@@ -983,6 +984,182 @@ void test_locale() {
 }
 
 
+static te_complex make_test_complex(double re, double im) {
+    union {te_complex z; double d[2];} u;
+    u.d[0] = re; u.d[1] = im;
+    return u.z;
+}
+
+
+typedef struct {
+    const char *expr;
+    double re, im;
+} test_complex_case;
+
+
+static te_complex cfun2(te_complex a, te_complex b) {return a * b + 1;}
+static te_complex cclo1(void *context, te_complex a) {return *(te_complex*)context * a;}
+
+
+void test_complex() {
+    test_complex_case cases[] = {
+        {"3+2i", 3, 2},
+        {"2i", 0, 2},
+        {"-2i", 0, -2},
+        {".5i", 0, 0.5},
+        {"1.5e2i", 0, 150},
+        {"0x10i", 0, 16},
+        {"i", 0, 1},
+        {"i^2", -1, 0},
+        {"(1+2i)*(1-3i)", 7, -1},
+        {"1/(1+i)", 0.5, -0.5},
+        {"e^(i*pi)+1", 0, 0},
+        {"exp(i*pi/2)", 0, 1},
+        {"sqrt(-1)", 0, 1},
+        {"sqrt(-4)", 0, 2},
+        {"ln(-1)", 0, 3.14159265358979323846},
+        {"(-8)^(1/3)", 1, 1.73205080756887729},
+        {"pow(i, 2)", -1, 0},
+        {"abs(3+4i)", 5, 0},
+        {"arg(i)", 1.57079632679489662, 0},
+        {"re(3+4i)", 3, 0},
+        {"im(3+4i)", 4, 0},
+        {"conj(3+4i)", 3, -4},
+        {"log10(100)", 2, 0},
+        {"asinh(1)", 0.881373587019543025, 0},
+        {"acosh(0)", 0, 1.57079632679489662},
+        {"atanh(2)", 0.549306144334054846, 1.57079632679489662},
+        {"sinh(asinh(1+2i))", 1, 2},
+        {"cos(i)", 1.54308063481524378, 0},
+        {"1, 2i", 0, 2},
+        {"(1+i) - (1+i)", 0, 0},
+#ifdef TE_NAT_LOG
+        {"log(e)", 1, 0},
+#else
+        {"log(100)", 2, 0},
+#endif
+    };
+
+    int i;
+    for (i = 0; i < (int)(sizeof(cases) / sizeof(*cases)); ++i) {
+        int err;
+        const te_complex z = te_interp_complex(cases[i].expr, &err);
+        lequal(err, 0);
+        lfequal(creal(z), cases[i].re);
+        lfequal(cimag(z), cases[i].im);
+        if (err || fabs(creal(z) - cases[i].re) > 0.001 || fabs(cimag(z) - cases[i].im) > 0.001) {
+            printf("FAILED: %s => %f%+fi\n", cases[i].expr, creal(z), cimag(z));
+        }
+    }
+
+    /* Operator precedence and TE_POW_FROM_RIGHT match real mode. */
+    const char *same[] = {"-2^2", "2^3^2", "--2^2", "2^-3^2", "1+2*3^2/4-5"};
+    for (i = 0; i < (int)(sizeof(same) / sizeof(*same)); ++i) {
+        const te_complex z = te_interp_complex(same[i], 0);
+        lfequal(creal(z), te_interp(same[i], 0));
+        lfequal(cimag(z), 0);
+    }
+
+    /* Infinite imaginary literal: no NaN real part. */
+    {
+        const te_complex z = te_interp_complex("1e400i", 0);
+        lok(creal(z) == 0);
+        lok(isinf(cimag(z)));
+    }
+
+    /* Real-only syntax, and names that only look like literals. */
+    const char *errors[] = {
+        "2im", "2i_", "2ii", "2 i", "1<2", "1==1", "1%2", "!1", "1&&1",
+        "1||0", "fac(3)", "floor(1)", "ceil(1)", "ncr(3,2)", "atan2(1,1)", ""
+    };
+    for (i = 0; i < (int)(sizeof(errors) / sizeof(*errors)); ++i) {
+        int err;
+        const te_complex z = te_interp_complex(errors[i], &err);
+        lok(err != 0);
+        lok(isnan(creal(z)));
+        te_expr *n = te_compile_complex(errors[i], 0, 0, &err);
+        lok(!n);
+        lok(err != 0);
+    }
+
+    /* Real mode has no imaginary unit. */
+    {
+        int err;
+        te_interp("2i", &err); lok(err != 0);
+        te_interp("i", &err); lok(err != 0);
+        lok(isnan(te_interp("sqrt(-1)", 0)));
+    }
+
+    /* Bound variables, functions and closures. */
+    {
+        te_complex x = 7, z = make_test_complex(1, 2), k = make_test_complex(0, 1);
+        te_variable lookup[] = {
+            {"x", &x}, {"z", &z},
+            {"f", cfun2, TE_FUNCTION2 | TE_FLAG_PURE, 0},
+            {"rot", cclo1, TE_CLOSURE1, &k},
+        };
+        int err;
+        te_expr *n = te_compile_complex("x*2i + z", lookup, 4, &err);
+        lok(n); lequal(err, 0);
+        te_complex r = te_eval_complex(n);
+        lfequal(creal(r), 1); lfequal(cimag(r), 16);
+        x = make_test_complex(0, 1);
+        r = te_eval_complex(n);
+        lfequal(creal(r), -1); lfequal(cimag(r), 2);
+        te_free(n);
+
+        n = te_compile_complex("f(z, i) + rot(z)", lookup, 4, &err);
+        lok(n); lequal(err, 0);
+        r = te_eval_complex(n); /* (1+2i)i + 1 + i(1+2i) = -3 + 2i */
+        lfequal(creal(r), -3); lfequal(cimag(r), 2);
+        k = 2;
+        r = te_eval_complex(n); /* (1+2i)i + 1 + 2(1+2i) = 1 + 5i */
+        lfequal(creal(r), 1); lfequal(cimag(r), 5);
+        te_free(n);
+    }
+
+    /* Mixing the two evaluators. */
+    {
+        te_expr *n = te_compile_complex("(1+i)*(1-i)", 0, 0, 0);
+        lfequal(te_eval(n), 2);
+        te_free(n);
+
+        n = te_compile_complex("1+i", 0, 0, 0);
+        lok(isnan(te_eval(n)));
+        te_free(n);
+
+        n = te_compile("2^10", 0, 0, 0);
+        const te_complex r = te_eval_complex(n);
+        lfequal(creal(r), 1024); lfequal(cimag(r), 0);
+        te_free(n);
+    }
+
+    /* Constant folding. */
+    {
+        te_expr *n = te_compile_complex("(1+2i)*3 + sqrt(-9)", 0, 0, 0);
+        lok(n);
+        lok(n->type == (1 | 64)); /* TE_CONSTANT, TE_FLAG_COMPLEX */
+        lfequal(creal(n->cvalue), 3); lfequal(cimag(n->cvalue), 9);
+        te_free(n);
+    }
+
+    /* Deep nesting errors out instead of overflowing the stack. */
+    {
+        char deep[4002];
+        int err;
+        memset(deep, '(', 2000); deep[2000] = '1'; memset(deep + 2001, ')', 2000); deep[4001] = 0;
+        lok(!te_compile_complex(deep, 0, 0, &err));
+        lok(err != 0);
+    }
+
+    /* New real builtins. */
+    lfequal(te_interp("asinh(1)", 0), asinh(1.0));
+    lfequal(te_interp("acosh(2)", 0), acosh(2.0));
+    lfequal(te_interp("atanh(0.5)", 0), atanh(0.5));
+}
+
+
+
 int main(int argc, char *argv[])
 {
     lrun("Results", test_results);
@@ -1000,6 +1177,7 @@ int main(int argc, char *argv[])
     lrun("Depth", test_depth);
     lrun("Number", test_number);
     lrun("Locale", test_locale);
+    lrun("Complex", test_complex);
     lresults();
 
     return lfails != 0;

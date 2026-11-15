@@ -2,7 +2,7 @@
 
 # TinyExpr
 
-[![CI](https://github.com/codeplea/tinyexpr/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/codeplea/tinyexpr/actions/workflows/ci.yml)
+[![CI](https://github.com/SifeYassine/tinyexpr/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/SifeYassine/tinyexpr/actions/workflows/ci.yml)
 [![DOI](https://zenodo.org/badge/50113629.svg)](https://doi.org/10.5281/zenodo.21817114)
 
 TinyExpr is a very small recursive descent parser and evaluation engine for
@@ -10,8 +10,12 @@ math expressions. It's handy when you want to add the ability to evaluate
 math expressions at runtime without adding a bunch of cruft to your project.
 
 In addition to the standard math operators and precedence, TinyExpr also supports
-comparison and logical operators, the standard C math functions, and runtime
-binding of variables.
+comparison and logical operators, the standard C math functions, runtime
+binding of variables, and complex numbers.
+
+> This is an altered version of [TinyExpr](https://github.com/codeplea/tinyexpr)
+> by Lewis Van Winkle, with complex number support added. See
+> [Complex numbers](#complex-numbers).
 
 ## Features
 
@@ -21,6 +25,7 @@ binding of variables.
 - Implements standard operators precedence.
 - Supports comparison (==, !=, <, <=, >, >=) and logical (&&, ||, !) operators.
 - Exposes standard C math functions (sin, sqrt, ln, etc.).
+- Evaluates complex expressions too (`sqrt(-4) + 3i`), from the same parser.
 - Can add custom functions and variables easily.
 - Can bind variables at eval-time.
 - Released under the zlib license - free for nearly any use.
@@ -31,6 +36,10 @@ binding of variables.
 
 TinyExpr is self-contained in two files: `tinyexpr.c` and `tinyexpr.h`. To use
 TinyExpr, simply add those two files to your project.
+
+TinyExpr needs a C99 compiler with complex number support, such as GCC or
+Clang (including MinGW-w64 on Windows). MSVC is not supported, since its C
+compiler does not implement C99 complex arithmetic.
 
 ## Short Example
 
@@ -51,6 +60,14 @@ TinyExpr defines only four functions:
     te_expr *te_compile(const char *expression, const te_variable *variables, int var_count, int *error);
     double te_eval(const te_expr *expr);
     void te_free(te_expr *expr);
+```
+
+and a complex counterpart for the first three (see [Complex numbers](#complex-numbers)):
+
+```C
+    te_complex te_interp_complex(const char *expression, int *error);
+    te_expr *te_compile_complex(const char *expression, const te_variable *variables, int var_count, int *error);
+    te_complex te_eval_complex(const te_expr *expr);
 ```
 
 ## te_interp
@@ -180,6 +197,53 @@ This produces the output:
                 5.000000
 
 
+## Complex numbers
+
+The `_complex` functions parse and evaluate expressions over complex numbers.
+They use the same parser, grammar and `te_expr`/`te_variable` types as the real
+functions, and `te_free` and `te_print` work on either kind of expression.
+`te_complex` is C99 `double complex`.
+
+```C
+    #include "tinyexpr.h"
+    #include <complex.h>
+
+    te_complex r = te_interp_complex("sqrt(-4) + (1+2i)*(3-i)", 0);
+    printf("%f%+fi
+", creal(r), cimag(r)); /* Prints 5.000000+7.000000i. */
+```
+
+In complex expressions:
+
+- A number with an `i` suffix is imaginary: `2i`, `.5i`, `1e3i`, `3+4i`. The
+  constant `i` is also available. There is no implicit multiplication, so
+  write `2*i` or `2i`, not `2 i`.
+- Bound variables point to `te_complex`, and custom functions and closures take
+  and return `te_complex`:
+
+```C
+    te_complex z;
+    te_variable vars[] = {{"z", &z}};
+    te_expr *n = te_compile_complex("z^2 + 1", vars, 1, 0);
+    z = I;
+    te_complex r = te_eval_complex(n); /* 0 */
+    te_free(n);
+```
+
+- The functions are the complex versions of abs (the modulus), acos, acosh,
+  asin, asinh, atan, atanh, cos, cosh, exp, ln, log, log10, pow, sin, sinh,
+  sqrt, tan and tanh, plus arg, conj, re and im. `TE_NAT_LOG` and
+  `TE_POW_FROM_RIGHT` apply the same way as for real expressions.
+- The comparison, logical and `%` operators, and atan2, ceil, floor, fac, ncr
+  and npr, have no complex meaning and are parse errors.
+- Negation keeps a zero part positive, so `-1` is `-1+0i` and `sqrt(-1)` is
+  `i`, as you would expect, rather than `-i`.
+
+`te_eval_complex` also accepts an expression from `te_compile`, and returns its
+value with a zero imaginary part. `te_eval` accepts an expression from
+`te_compile_complex`, and returns the real part if the result is real, or NaN
+otherwise.
+
 ## Binding to Custom Functions
 
 TinyExpr can also call to custom functions implemented in C. Here is a short example:
@@ -287,7 +351,9 @@ comparisons chain left-to-right as in C, so *a < b < c* means
 
 The following C math functions are also supported:
 
-- abs (calls to *fabs*), acos, asin, atan, atan2, ceil, cos, cosh, exp, floor, ln (calls to *log*), log (calls to *log10* by default, see below), log10, pow, sin, sinh, sqrt, tan, tanh
+- abs (calls to *fabs*), acos, acosh, asin, asinh, atan, atan2, atanh, ceil, cos, cosh, exp, floor, ln (calls to *log*), log (calls to *log10* by default, see below), log10, pow, sin, sinh, sqrt, tan, tanh
+
+For complex expressions, see [Complex numbers](#complex-numbers).
 
 The following functions are also built-in and provided by TinyExpr:
 
