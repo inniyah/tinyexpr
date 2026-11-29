@@ -26,6 +26,14 @@
 #ifndef TINYEXPR_H
 #define TINYEXPR_H
 
+#ifdef TE_CUSTOM_ALLOC
+void *te_mem_alloc(unsigned long n);
+void te_mem_free(void *p);
+#else
+#include <stdlib.h>
+static inline void *te_mem_alloc(unsigned long n) { return malloc(n); }
+static inline void te_mem_free(void *p) { free(p); }
+#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -50,7 +58,6 @@ typedef struct te_expr {
     };
     void *parameters[];
 } te_expr;
-
 
 enum {
     TE_VARIABLE = 0,

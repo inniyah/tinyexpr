@@ -106,7 +106,7 @@ static te_expr *new_expr(const int type, const te_expr *parameters[]) {
     const int arity = ARITY(type);
     const int psize = sizeof(void*) * arity;
     const int size = sizeof(te_expr) + psize + (IS_CLOSURE(type) ? sizeof(void*) : 0);
-    te_expr *ret = malloc(size);
+    te_expr *ret = te_mem_alloc(size);
     CHECK_NULL(ret);
 
     memset(ret, 0, size);
@@ -141,7 +141,7 @@ static void te_free_parameters(te_expr *n) {
 
 void te_free(te_expr *n) {
     te_free_parameters(n);
-    free(n);
+    te_mem_free(n);
 }
 
 
@@ -641,7 +641,7 @@ static te_expr *factor(state *s) {
     if (s->applied_unary && ret->type == (TE_FUNCTION1 | TE_FLAG_PURE)) {
         left_function = ret->function;
         te_expr *se = ret->parameters[0];
-        free(ret);
+        te_mem_free(ret);
         ret = se;
     }
 
