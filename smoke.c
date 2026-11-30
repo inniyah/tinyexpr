@@ -1196,6 +1196,63 @@ void test_unicode() {
         setlocale(LC_ALL, "C");
         if (!found) printf("(no ISO-8859-1 locale) ");
     }
+
+    /* Greek letters that look like no Latin letter. */
+    {
+        double theta = 0.5, dx = 3, omega = 2, mu = 4, phi = 5, eps = 6, a1 = 7;
+        te_variable vars[] = {
+            {"\xCE\xB8", &theta},                 /* θ */
+            {"\xCE\x94x", &dx},                   /* Δx */
+            {"\xCF\x89", &omega},                 /* ω */
+            {"\xC2\xB5", &mu},                    /* µ (micro sign), found as μ */
+            {"\xCF\x86", &phi},                   /* φ */
+            {"\xCF\xB5", &eps},                   /* ϵ, found as ε */
+            {"x_\xCE\xB1" "1", &a1},              /* x_α1 */
+            {"\xC3\xA1rea", &theta},              /* área: never matches */
+        };
+        const int nv = sizeof(vars) / sizeof(*vars);
+        struct {const char *expr; double answer;} ok[] = {
+            {"\xCE\xB8*2", 1},                     /* θ*2 */
+            {"\xCE\x94x + \xCF\x89", 5},         /* Δx + ω */
+            {"\xE2\x88\x86x", 3},                 /* ∆x (Mac Option+J) */
+            {"\xCE\xBC", 4},                       /* μ (Greek mu) */
+            {"\xC2\xB5", 4},                       /* µ (micro sign) */
+            {"\xCF\x95", 5},                       /* ϕ, LaTeX \\phi */
+            {"\xCE\xB5", 6},                       /* ε */
+            {"x_\xCE\xB1" "1", 7},
+            {"sin(\xCE\xB8)\xE2\x88\x92\xCE\xB8", sin(0.5) - 0.5}, /* sin(θ)−θ */
+            {"2*\xCF\x80", 6.28319},               /* 2*π */
+        };
+        int i;
+        for (i = 0; i < (int)(sizeof(ok) / sizeof(*ok)); ++i) {
+            te_expr *n = te_compile(ok[i].expr, vars, nv, &err);
+            lok(n);
+            lequal(err, 0);
+            lfequal(te_eval(n), ok[i].answer);
+            if (!n) printf("FAILED: %s (err %d)\n", ok[i].expr, err);
+            te_free(n);
+        }
+        lfequal(creal(te_interp_complex("\xCF\x80*i", 0)), 0);
+        lfequal(cimag(te_interp_complex("\xCF\x80*i", 0)), 3.14159);
+
+        struct {const char *expr; int err;} bad[] = {
+            {"area", 4},                             /* área is declared, not area */
+            {"\xC3\xA1rea", 1},                    /* área */
+            {"\xCE\xBF", 1},                       /* ο, omicron */
+            {"\xCE\xBD", 1},                       /* ν, nu */
+            {"\xCE\x91", 1},                       /* Α, capital alpha */
+            {"\xCE\xAC", 1},                       /* ά, accented alpha */
+            {"\xCF\x82", 1},                       /* ς, final sigma */
+            {"\xE2\x88\x91x", 1},                 /* ∑x */
+            {"\xCE\xB8\xCE", 3},                  /* θ and a truncated sequence */
+        };
+        for (i = 0; i < (int)(sizeof(bad) / sizeof(*bad)); ++i) {
+            te_expr *n = te_compile(bad[i].expr, vars, nv, &err);
+            lok(!n);
+            lequal(err, bad[i].err);
+            te_free(n);
+        }
+    }
 }
 
 

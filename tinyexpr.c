@@ -127,6 +127,53 @@ static int te_isxdigit(int c) {return te_isdigit(c) || (c >= 'a' && c <= 'f') ||
 static int te_isalpha(int c) {return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');}
 static int te_isalnum(int c) {return te_isalpha(c) || te_isdigit(c);}
 
+
+static int greek_letter(int cp) {
+    /* The Greek letters allowed in names: those that look like no Latin
+       letter, without accents. Returns the letter for code point cp, with
+       look-alikes typed by some keyboards (Mac Option+J gives ∆, not Δ) or
+       by LaTeX (ϕ for φ) mapped to it, or 0. */
+    switch (cp) {
+        case 0x2206: return 0x394;  /* ∆ INCREMENT -> Δ */
+        case 0x00B5: return 0x3BC;  /* µ MICRO SIGN -> μ */
+        case 0x2126: return 0x3A9;  /* Ω OHM SIGN -> Ω */
+        case 0x03D5: return 0x3C6;  /* ϕ -> φ */
+        case 0x03F5: return 0x3B5;  /* ϵ -> ε */
+        case 0x03D1: return 0x3B8;  /* ϑ -> θ */
+        /* Γ Δ Θ Λ Ξ Π Σ Φ Ψ Ω */
+        case 0x393: case 0x394: case 0x398: case 0x39B: case 0x39E:
+        case 0x3A0: case 0x3A3: case 0x3A6: case 0x3A8: case 0x3A9:
+            return cp;
+    }
+    /* α to ω, but not ν, ο (like v and o) or the final ς. */
+    if (cp >= 0x3B1 && cp <= 0x3C9 && cp != 0x3BD && cp != 0x3BF && cp != 0x3C2) return cp;
+    return 0;
+}
+
+static int name_char(const char *p, int *c) {
+    /* Length in bytes of the name character at p (an ASCII letter, digit
+       or underscore, or an allowed Greek letter in UTF-8), setting *c to
+       the character, or 0. */
+    const unsigned char *u = (const unsigned char *)p;
+    int cp;
+    if (te_isalnum(u[0]) || u[0] == '_') {*c = u[0]; return 1;}
+    if ((u[0] & 0xE0) == 0xC0 && (u[1] & 0xC0) == 0x80) {
+        cp = (u[0] & 0x1F) << 6 | (u[1] & 0x3F);
+        return (*c = greek_letter(cp)) ? 2 : 0;
+    }
+    if ((u[0] & 0xF0) == 0xE0 && (u[1] & 0xC0) == 0x80 && (u[2] & 0xC0) == 0x80) {
+        cp = (u[0] & 0x0F) << 12 | (u[1] & 0x3F) << 6 | (u[2] & 0x3F);
+        return (*c = greek_letter(cp)) ? 3 : 0;
+    }
+    return 0;
+}
+
+static int name_start(const char *p) {
+    /* A name starts with a letter. */
+    int c;
+    return name_char(p, &c) && !te_isdigit(c) && c != '_';
+}
+
 static te_expr *new_expr(const int type, const te_expr *parameters[]) {
     const int arity = ARITY(type);
     const int psize = sizeof(void*) * arity;
@@ -253,6 +300,7 @@ static const te_variable functions[] = {
     {"sqrt", sqrt,    TE_FUNCTION1 | TE_FLAG_PURE, 0},
     {"tan", tan,      TE_FUNCTION1 | TE_FLAG_PURE, 0},
     {"tanh", tanh,    TE_FUNCTION1 | TE_FLAG_PURE, 0},
+    {"\xCF\x80", pi,  TE_FUNCTION0 | TE_FLAG_PURE, 0}, /* π, sorts after ASCII */
     {0, 0, 0, 0}
 };
 
@@ -307,6 +355,7 @@ static const te_variable complex_functions[] = {
     {"sqrt", csqrt,     TE_FUNCTION1 | TE_FLAG_PURE, 0},
     {"tan", ctan,       TE_FUNCTION1 | TE_FLAG_PURE, 0},
     {"tanh", ctanh,     TE_FUNCTION1 | TE_FLAG_PURE, 0},
+    {"\xCF\x80", c_pi,  TE_FUNCTION0 | TE_FLAG_PURE, 0}, /* π, sorts after ASCII */
     {0, 0, 0, 0}
 };
 
@@ -328,7 +377,14 @@ static const te_variable *find_lookup(const state *s, const char *name, int len)
     int i;
     for (i = 0; s->lookup && i < s->lookup_len; ++i) {
         const te_variable *var = s->lookup + i;
-        if (strncmp(name, var->name, len) == 0 && var->name[len] == '\0') return var;
+        /* Compares by character, so that ∆x finds Δx. */
+        const char *a = name, *b = var->name;
+        int ca, cb, la, lb;
+        while (a < name + len && (la = name_char(a, &ca)) && (lb = name_char(b, &cb)) && ca == cb) {
+            a += la;
+            b += lb;
+        }
+        if (a == name + len && *b == '\0') return var;
     }
     return 0;
 }
@@ -846,16 +902,17 @@ static void next_token(state *s) {
             const double value = parse_number(s);
             if (!s->is_complex) {
                 s->value = value;
-            } else if (s->next[0] == 'i' && !te_isalnum((unsigned char)s->next[1]) && s->next[1] != '_') {
+            } else if (s->next[0] == 'i' && !name_char(s->next + 1, &(int){0})) {
                 /* Imaginary literal, e.g. 2i, unless the i starts a name. */
                 s->next++;
                 s->cvalue = make_complex(0.0, value);
             } else {
                 s->cvalue = value;
             }
-        } else if (te_isalpha((unsigned char)s->next[0])) {
+        } else if (name_start(s->next)) {
             const char *start = s->next;
-            while (te_isalnum((unsigned char)s->next[0]) || s->next[0] == '_') s->next++;
+            int c, len;
+            while ((len = name_char(s->next, &c))) s->next += len;
 
             const te_variable *var = find_lookup(s, start, s->next - start);
 #ifdef TE_UNITS

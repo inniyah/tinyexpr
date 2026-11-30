@@ -389,7 +389,14 @@ sign *−* (U+2212), common in text pasted from documents, works like *-*.
 
 Valid variable names consist of a letter followed by any combination of:
 letters, the digits *0* through *9*, and underscore. Letters are the ASCII
-*a* to *z* and *A* to *Z*, whatever the process locale. Constants can be integers
+*a* to *z* and *A* to *Z*, whatever the process locale, and the Greek letters
+that look like no Latin letter, in UTF-8: *α β γ δ ε ζ η θ ι κ λ μ ξ π ρ σ τ υ φ
+χ ψ ω* and *Γ Δ Θ Λ Ξ Π Σ Φ Ψ Ω* (so *Δx* or *θ1* are names, but not *ο*,
+*ν*, *Α* or *ς*). Accented letters, Latin or Greek, are not allowed, so that
+*área* is an error rather than a different variable from *area*. Look-alikes
+that some keyboards type count as the same letter: *∆* (Mac Option+J) is *Δ*,
+*µ* (micro sign) is *μ*, the ohm sign is *Ω*, and *ϕ*, *ϵ* and *ϑ* are *φ*, *ε*
+and *θ*. Names otherwise compare byte for byte. Constants can be integers
 or floating-point numbers, and can be in decimal, hexadecimal (e.g., *0x57CEF7*),
 or scientific notation (e.g., *1e3* for *1000*).
 A leading zero is not required (e.g., *.5* for *0.5*).
@@ -426,7 +433,7 @@ The following functions are also built-in and provided by TinyExpr:
 
 Also, the following constants are available:
 
-- `pi`, `e`
+- `pi` (or `π`), `e`
 
 
 ## Compile-time options
