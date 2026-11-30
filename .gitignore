@@ -8,6 +8,7 @@ repl
 repl-readline
 smoke
 smoke_pr
+static_mem
 *.exe
 
 # object files
