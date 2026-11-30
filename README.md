@@ -433,7 +433,9 @@ The following functions are also built-in and provided by TinyExpr:
 
 Also, the following constants are available:
 
-- `pi` (or `π`), `e`
+- `pi` (or `π`), `e`, `phi` (or `φ`, the golden ratio)
+
+A variable you bind with one of these names takes precedence over the constant.
 
 
 ## Compile-time options

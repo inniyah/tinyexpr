@@ -1232,6 +1232,19 @@ void test_unicode() {
             if (!n) printf("FAILED: %s (err %d)\n", ok[i].expr, err);
             te_free(n);
         }
+        /* Golden ratio: phi^2 == phi + 1. */
+        lfequal(te_interp("phi", 0), 1.618034);
+        lfequal(te_interp("phi*phi - phi - 1", 0), 0);
+        lfequal(te_interp("\xCF\x86 - phi", 0), 0);           /* φ */
+        lfequal(te_interp("\xCF\x95 - phi", 0), 0);           /* ϕ */
+        lfequal(creal(te_interp_complex("phi + 0i", 0)), 1.618034);
+        lfequal(creal(te_interp_complex("\xCF\x86", 0)), 1.618034);
+        {
+            /* A variable of the same name wins, as for pi and e. */
+            te_expr *n = te_compile("\xCF\x95 + phi", vars, nv, &err);
+            lfequal(te_eval(n), 5 + 1.618034);
+            te_free(n);
+        }
         lfequal(creal(te_interp_complex("\xCF\x80*i", 0)), 0);
         lfequal(cimag(te_interp_complex("\xCF\x80*i", 0)), 3.14159);
 

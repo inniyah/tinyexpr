@@ -219,6 +219,7 @@ void te_free(te_expr *n) {
 
 static double pi(void) {return 3.14159265358979323846;}
 static double e(void) {return 2.71828182845904523536;}
+static double phi(void) {return 1.61803398874989484820;} /* Golden ratio. */
 static double fac(double a) {
     if (!(a >= 0.0))
         return NAN;
@@ -293,6 +294,7 @@ static const te_variable functions[] = {
     {"log10", log10,  TE_FUNCTION1 | TE_FLAG_PURE, 0},
     {"ncr", ncr,      TE_FUNCTION2 | TE_FLAG_PURE, 0},
     {"npr", npr,      TE_FUNCTION2 | TE_FLAG_PURE, 0},
+    {"phi", phi,      TE_FUNCTION0 | TE_FLAG_PURE, 0},
     {"pi", pi,        TE_FUNCTION0 | TE_FLAG_PURE, 0},
     {"pow", pow,      TE_FUNCTION2 | TE_FLAG_PURE, 0},
     {"sin", sin,      TE_FUNCTION1 | TE_FLAG_PURE, 0},
@@ -301,6 +303,8 @@ static const te_variable functions[] = {
     {"tan", tan,      TE_FUNCTION1 | TE_FLAG_PURE, 0},
     {"tanh", tanh,    TE_FUNCTION1 | TE_FLAG_PURE, 0},
     {"\xCF\x80", pi,  TE_FUNCTION0 | TE_FLAG_PURE, 0}, /* π, sorts after ASCII */
+    {"\xCF\x86", phi, TE_FUNCTION0 | TE_FLAG_PURE, 0}, /* φ */
+    {"\xCF\x95", phi, TE_FUNCTION0 | TE_FLAG_PURE, 0}, /* ϕ */
     {0, 0, 0, 0}
 };
 
@@ -316,6 +320,7 @@ static te_complex make_complex(double re, double im) {
 
 static te_complex c_pi(void) {return 3.14159265358979323846;}
 static te_complex c_e(void) {return 2.71828182845904523536;}
+static te_complex c_phi(void) {return 1.61803398874989484820;}
 static te_complex c_i(void) {return make_complex(0.0, 1.0);}
 static te_complex c_abs(te_complex a) {return cabs(a);}
 static te_complex c_arg(te_complex a) {return carg(a);}
@@ -347,6 +352,7 @@ static const te_variable complex_functions[] = {
     {"log", c_log10,    TE_FUNCTION1 | TE_FLAG_PURE, 0},
 #endif
     {"log10", c_log10,  TE_FUNCTION1 | TE_FLAG_PURE, 0},
+    {"phi", c_phi,      TE_FUNCTION0 | TE_FLAG_PURE, 0},
     {"pi", c_pi,        TE_FUNCTION0 | TE_FLAG_PURE, 0},
     {"pow", cpow,       TE_FUNCTION2 | TE_FLAG_PURE, 0},
     {"re", c_re,        TE_FUNCTION1 | TE_FLAG_PURE, 0},
@@ -356,6 +362,8 @@ static const te_variable complex_functions[] = {
     {"tan", ctan,       TE_FUNCTION1 | TE_FLAG_PURE, 0},
     {"tanh", ctanh,     TE_FUNCTION1 | TE_FLAG_PURE, 0},
     {"\xCF\x80", c_pi,  TE_FUNCTION0 | TE_FLAG_PURE, 0}, /* π, sorts after ASCII */
+    {"\xCF\x86", c_phi, TE_FUNCTION0 | TE_FLAG_PURE, 0}, /* φ */
+    {"\xCF\x95", c_phi, TE_FUNCTION0 | TE_FLAG_PURE, 0}, /* ϕ */
     {0, 0, 0, 0}
 };
 
