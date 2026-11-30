@@ -301,7 +301,7 @@ Available units, with SI prefixes (`Y` to `y`, and `u`, `µ` or `μ` for
 micro) where marked with *: m\*, g\*, s\*, A\*, K\*, mol\*, cd\*, rad\*, sr, deg (or °),
 Hz\*, N\*, Pa\*, J\*, W\*, C\*, V\*, F\*, ohm\* (or Ω, as Greek omega or ohm sign), S\*, Wb\*, T\*, H\*,
 L\* (or l), t\* (tonne), eV\*, Wh\*, cal\*, bar\*, min, h, d, in, ft, yd, mi,
-nmi, kn, lb, oz, atm, psi. A whole name wins over a prefix, so `min` is a
+nmi, angstrom (or Å), kn, lb, oz, atm, psi. A whole name wins over a prefix, so `min` is a
 minute and `Pa` a pascal. Temperatures are in kelvin only: °C and °F are not
 proportional to K, so they cannot be converted by a factor.
 

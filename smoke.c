@@ -1278,6 +1278,11 @@ void test_units() {
         {"1[s^\xE2\x88\x92" "1]", "Hz", 1},           /* s^−1 */
         {"2[m] \xE2\x88\x92 50[cm]", "m", 1.5},       /* − */
         {"1[m]", "\xCE\xBCm", 1e6},
+        {"1[\xC3\x85]", "pm", 100},                    /* Å, A with ring */
+        {"1[\xE2\x84\xAB]", "pm", 100},               /* Å, angstrom sign */
+        {"1[angstrom]", "pm", 100},
+        {"1[nm]", "\xC3\x85", 10},
+        {"1[\xC3\x85\xC2\xB3]", "pm^3", 1e6},        /* Å³ */
     };
     for (i = 0; i < (int)(sizeof(conv) / sizeof(*conv)); ++i) {
         int err = -99;
@@ -1319,6 +1324,7 @@ void test_units() {
         {"1[\xC2\xB7m]", NULL, 3},                     /* ·m */
         {"1[m\xC2\xB2\xC2\xB2\xC2\xB2]", NULL, 8},  /* m²²² */
         {"1[\xC3\xA9]", NULL, 3},                      /* é */
+        {"1[k\xC3\x85]", NULL, 3},                     /* kÅ: no prefixes */
     };
     for (i = 0; i < (int)(sizeof(errors) / sizeof(*errors)); ++i) {
         int err = -99;
