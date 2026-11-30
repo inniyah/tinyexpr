@@ -1158,6 +1158,47 @@ void test_complex() {
     lfequal(te_interp("atanh(0.5)", 0), atanh(0.5));
 }
 
+void test_unicode() {
+    /* U+2212 MINUS SIGN works like "-". */
+    int err;
+    lfequal(te_interp("3 \xE2\x88\x92 1", &err), 2);
+    lequal(err, 0);
+    lfequal(te_interp("\xE2\x88\x92" "2", 0), -2);
+    lfequal(te_interp("2\xE2\x88\x92\xE2\x88\x92" "1", 0), 3);
+    lfequal(te_interp("2^\xE2\x88\x92" "1", 0), 0.5);
+    lfequal(creal(te_interp_complex("1 \xE2\x88\x92 2i", 0)), 1);
+    lfequal(cimag(te_interp_complex("1 \xE2\x88\x92 2i", 0)), -2);
+
+    /* Other non-ASCII characters are errors, as is a partial minus sign. */
+    te_interp("1 \xE2\x88", &err);
+    lequal(err, 3);
+    te_interp("2\xC2\xB7" "3", &err);
+    lequal(err, 2);
+
+    /* Names are ASCII whatever the locale: in ISO-8859-1, isalpha()
+       accepts 0xE1 (á), which would make "\xE1rea" a valid name. */
+    {
+        const char *latin1[] = {"es_ES.ISO-8859-1", "es_ES.iso88591", "de_DE.ISO-8859-1",
+            "de_DE.iso88591", "fr_FR.ISO-8859-1", "fr_FR.iso88591", "Spanish_Spain.1252"};
+        double x = 2;
+        te_variable vars[] = {{"\xE1rea", &x}, {"a1_b", &x}};
+        int i, found = 0;
+        for (i = 0; i < (int)(sizeof(latin1) / sizeof(*latin1)) && !found; ++i) {
+            found = setlocale(LC_ALL, latin1[i]) != 0;
+        }
+        te_expr *n = te_compile("\xE1rea*2", vars, 2, &err);
+        lok(!n);
+        lequal(err, 1);
+        n = te_compile("a1_b*2", vars, 2, &err);
+        lok(n);
+        lfequal(te_eval(n), 4);
+        te_free(n);
+        setlocale(LC_ALL, "C");
+        if (!found) printf("(no ISO-8859-1 locale) ");
+    }
+}
+
+
 
 #ifdef TE_UNITS
 static double ufun2(double a, double b) {return a + b;}
@@ -1224,6 +1265,19 @@ void test_units() {
         {"2[m] * 3[m]", "m^2", 6},
         {"1[s^-1]", "Hz", 1},
         {"2", "1", 2},
+        /* Unicode spellings. */
+        {"1[\xCE\xBCm]", "nm", 1000},                  /* μ, Greek mu */
+        {"1[k\xE2\x84\xA6]", "ohm", 1000},            /* Ω, ohm sign */
+        {"1[m\xC2\xB2]", "m^2", 1},                    /* m² */
+        {"1[m\xC2\xB3]", "L", 1000},                   /* m³ */
+        {"1[kg\xC2\xB7m\xC2\xB2/s\xC2\xB2]", "J", 1}, /* kg·m²/s² */
+        {"1[N\xE2\x8B\x85m]", "J", 1},                /* N⋅m */
+        {"1[s\xE2\x81\xBB\xC2\xB9]", "Hz", 1},      /* s⁻¹ */
+        {"1[m\xE2\x81\xBA\xC2\xB2]", "m^2", 1},     /* m⁺² */
+        {"1[m\xC2\xB9\xE2\x81\xB0]", "m^10", 1},    /* m¹⁰ */
+        {"1[s^\xE2\x88\x92" "1]", "Hz", 1},           /* s^−1 */
+        {"2[m] \xE2\x88\x92 50[cm]", "m", 1.5},       /* − */
+        {"1[m]", "\xCE\xBCm", 1e6},
     };
     for (i = 0; i < (int)(sizeof(conv) / sizeof(*conv)); ++i) {
         int err = -99;
@@ -1260,6 +1314,11 @@ void test_units() {
         {"1", "m", -2},
         {"1[m]", "parsec", -3},
         {"1[m]", "", -3},
+        {"1[m\xE2\x81\xBB]", NULL, 7},                /* m⁻ */
+        {"1[m^\xC2\xB2]", NULL, 5},                    /* m^² */
+        {"1[\xC2\xB7m]", NULL, 3},                     /* ·m */
+        {"1[m\xC2\xB2\xC2\xB2\xC2\xB2]", NULL, 8},  /* m²²² */
+        {"1[\xC3\xA9]", NULL, 3},                      /* é */
     };
     for (i = 0; i < (int)(sizeof(errors) / sizeof(*errors)); ++i) {
         int err = -99;
@@ -1396,6 +1455,7 @@ int main(int argc, char *argv[])
     lrun("Number", test_number);
     lrun("Locale", test_locale);
     lrun("Complex", test_complex);
+    lrun("Unicode", test_unicode);
 #ifdef TE_UNITS
     lrun("Units", test_units);
 #endif

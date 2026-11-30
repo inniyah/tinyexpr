@@ -269,7 +269,8 @@ plus units in square brackets:
   own (`x*[m]`). There is no implicit multiplication, so `(1+2)[m]` and `x[m]`
   are errors: write `(1+2)*[m]` and `x*[m]`.
 - Inside the brackets, units combine with `*`, `/`, integer powers and
-  parentheses: `[kg*m^2/s^2]`, `[J/(kg*K)]`, `[s^-1]`, `[1/s]`.
+  parentheses: `[kg*m^2/s^2]`, `[J/(kg*K)]`, `[s^-1]`, `[1/s]`. In UTF-8,
+  `·` or `⋅` also multiply, and superscripts are powers: `[kg·m²/s²]`, `[s⁻¹]`.
 - Bound variables take their unit from the new last field of `te_variable`,
   and are converted as they are read. Without a unit they are dimensionless.
   `te_compile` ignores the field, so existing code is unaffected.
@@ -296,9 +297,9 @@ plus units in square brackets:
   SI value, and evaluation costs the same as without units: constants fold,
   and a variable with a non-SI unit costs one multiplication.
 
-Available units, with SI prefixes (`Y` to `y`, `u` or `µ` for micro) where
-marked with *: m\*, g\*, s\*, A\*, K\*, mol\*, cd\*, rad\*, sr, deg (or °),
-Hz\*, N\*, Pa\*, J\*, W\*, C\*, V\*, F\*, ohm\* (or Ω), S\*, Wb\*, T\*, H\*,
+Available units, with SI prefixes (`Y` to `y`, and `u`, `µ` or `μ` for
+micro) where marked with *: m\*, g\*, s\*, A\*, K\*, mol\*, cd\*, rad\*, sr, deg (or °),
+Hz\*, N\*, Pa\*, J\*, W\*, C\*, V\*, F\*, ohm\* (or Ω, as Greek omega or ohm sign), S\*, Wb\*, T\*, H\*,
 L\* (or l), t\* (tonne), eV\*, Wh\*, cal\*, bar\*, min, h, d, in, ft, yd, mi,
 nmi, kn, lb, oz, atm, psi. A whole name wins over a prefix, so `min` is a
 minute and `Pa` a pascal. Temperatures are in kelvin only: °C and °F are not
@@ -383,10 +384,12 @@ TinyExpr parses the following grammar:
                    | <function-X> "(" <expr> {"," <expr>} ")"
                    | "(" <list> ")"
 
-In addition, whitespace between tokens is ignored.
+In addition, whitespace between tokens is ignored, and the Unicode minus
+sign *−* (U+2212), common in text pasted from documents, works like *-*.
 
 Valid variable names consist of a letter followed by any combination of:
-letters, the digits *0* through *9*, and underscore. Constants can be integers
+letters, the digits *0* through *9*, and underscore. Letters are the ASCII
+*a* to *z* and *A* to *Z*, whatever the process locale. Constants can be integers
 or floating-point numbers, and can be in decimal, hexadecimal (e.g., *0x57CEF7*),
 or scientific notation (e.g., *1e3* for *1000*).
 A leading zero is not required (e.g., *.5* for *0.5*).

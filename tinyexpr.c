@@ -47,7 +47,6 @@ For te_*_units, with units in brackets (90[km/h]), uncomment the next line. */
 #include <complex.h>
 #include <string.h>
 #include <stdio.h>
-#include <ctype.h>
 #include <limits.h>
 
 #ifndef NAN
@@ -120,6 +119,13 @@ typedef struct state {
 #ifndef TE_MAX_DEPTH
 #define TE_MAX_DEPTH 512
 #endif
+
+/* Character classes, in ASCII whatever the locale: isalpha() accepts
+   accented letters in single-byte locales such as ISO-8859-1. */
+static int te_isdigit(int c) {return c >= '0' && c <= '9';}
+static int te_isxdigit(int c) {return te_isdigit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');}
+static int te_isalpha(int c) {return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');}
+static int te_isalnum(int c) {return te_isalpha(c) || te_isdigit(c);}
 
 static te_expr *new_expr(const int type, const te_expr *parameters[]) {
     const int arity = ARITY(type);
@@ -392,7 +398,8 @@ static const te_unit unit_table[] = {
     {"V",   1,      {2,1,-3,-1,0,0,0}, 1},
     {"F",   1,      {-2,-1,4,2,0,0,0}, 1},
     {"ohm", 1,      {2,1,-3,-2,0,0,0}, 1},
-    {"\xCE\xA9", 1, {2,1,-3,-2,0,0,0}, 1}, /* Ω */
+    {"\xCE\xA9", 1, {2,1,-3,-2,0,0,0}, 1}, /* Ω, U+03A9 GREEK CAPITAL LETTER OMEGA */
+    {"\xE2\x84\xA6", 1, {2,1,-3,-2,0,0,0}, 1}, /* Ω, U+2126 OHM SIGN */
     {"S",   1,      {-2,-1,3,2,0,0,0}, 1},
     {"Wb",  1,      {2,1,-2,-1,0,0,0}, 1},
     {"T",   1,      {0,1,-2,-1,0,0,0}, 1},
@@ -424,7 +431,9 @@ static const struct {const char *name; double scale; int divide;} prefixes[] = {
     {"Y", 1e24, 0}, {"Z", 1e21, 0}, {"E", 1e18, 0}, {"P", 1e15, 0},
     {"T", 1e12, 0}, {"G", 1e9, 0}, {"M", 1e6, 0}, {"k", 1e3, 0},
     {"h", 1e2, 0}, {"da", 1e1, 0}, {"d", 1e1, 1}, {"c", 1e2, 1},
-    {"m", 1e3, 1}, {"u", 1e6, 1}, {"\xC2\xB5", 1e6, 1} /* µ */,
+    {"m", 1e3, 1}, {"u", 1e6, 1},
+    {"\xC2\xB5", 1e6, 1}, /* µ, U+00B5 MICRO SIGN */
+    {"\xCE\xBC", 1e6, 1}, /* μ, U+03BC GREEK SMALL LETTER MU */
     {"n", 1e9, 1}, {"p", 1e12, 1}, {"f", 1e15, 1}, {"a", 1e18, 1},
     {"z", 1e21, 1}, {"y", 1e24, 1}
 };
@@ -488,11 +497,37 @@ static int dim_scale(te_dim *r, const te_dim *a, double p) {
 }
 
 
-/* Unit expressions, as in [kg*m^2/s^2] or [J/(kg*K)]:
-       <uexpr>  =  <uterm> {("*" | "/") <uterm>}
-       <uterm>  =  <uatom> ["^" ["-" | "+"] <digits>]
+/* Unit expressions, as in [kg*m^2/s^2], [J/(kg*K)] or [kg·m²/s²]:
+       <uexpr>  =  <uterm> {("*" | "·" | "⋅" | "/") <uterm>}
+       <uterm>  =  <uatom> ["^" ["-" | "−" | "+"] <digits>
+                            | ["⁻" | "⁺"] <superscript digits>]
        <uatom>  =  <name> | "1" | "(" <uexpr> ")"
    On failure, *pp is left at the offending character. */
+
+static int utf8_match(const char *p, const char *seq) {
+    /* Length of seq if p starts with it, else 0. */
+    const int n = strlen(seq);
+    return strncmp(p, seq, n) == 0 ? n : 0;
+}
+
+static int unit_times(const char *p) {
+    /* "*", or U+00B7 MIDDLE DOT or U+22C5 DOT OPERATOR. */
+    return *p == '*' ? 1 : utf8_match(p, "\xC2\xB7") + utf8_match(p, "\xE2\x8B\x85");
+}
+
+static int superscript(const char *p, int *digit) {
+    /* Length of a superscript digit (¹ ² ³ in Latin-1, the rest at
+       U+2070), setting *digit, else 0. A superscript sign sets -1 or -2. */
+    const unsigned char *u = (const unsigned char *)p;
+    if (u[0] == 0xC2 && (u[1] == 0xB2 || u[1] == 0xB3)) {*digit = u[1] - 0xB0; return 2;}
+    if (u[0] == 0xC2 && u[1] == 0xB9) {*digit = 1; return 2;}
+    if (u[0] == 0xE2 && u[1] == 0x81) {
+        if (u[2] == 0xB0 || (u[2] >= 0xB4 && u[2] <= 0xB9)) {*digit = u[2] - 0xB0; return 3;}
+        if (u[2] == 0xBB) {*digit = -1; return 3;} /* ⁻ */
+        if (u[2] == 0xBA) {*digit = -2; return 3;} /* ⁺ */
+    }
+    return 0;
+}
 
 static const char *skip_space(const char *p) {
     while (*p == ' ' || *p == '\t') p++;
@@ -513,13 +548,24 @@ static int unit_atom(const char **pp, double *f, te_dim *d, int depth) {
         (*pp)++;
         return 1;
     }
-    if (*p == '1' && !isdigit((unsigned char)p[1]) && p[1] != '.') {
+    if (*p == '1' && !te_isdigit((unsigned char)p[1]) && p[1] != '.') {
         *f = 1.0;
         memset(d, 0, sizeof(*d));
         *pp = p + 1;
         return 1;
     }
-    while (isalpha((unsigned char)*p) || (unsigned char)*p >= 0x80) p++;
+    for (;;) {
+        int digit;
+        if (te_isalpha((unsigned char)*p)) {
+            p++;
+        } else if ((unsigned char)*p >= 0x80 && !superscript(p, &digit) && !unit_times(p)) {
+            /* A whole UTF-8 sequence, such as µ or Ω. */
+            p++;
+            while (((unsigned char)*p & 0xC0) == 0x80) p++;
+        } else {
+            break;
+        }
+    }
     if (p == start || !lookup_unit(start, p - start, f, d)) return 0;
     *pp = p;
     return 1;
@@ -527,18 +573,36 @@ static int unit_atom(const char **pp, double *f, te_dim *d, int depth) {
 
 static int unit_term(const char **pp, double *f, te_dim *d, int depth) {
     const char *p;
-    int n = 0, sign = 1, i;
+    int n = 0, sign = 1, i, len, digit;
     if (!unit_atom(pp, f, d, depth)) return 0;
     p = skip_space(*pp);
-    if (*p != '^') return 1;
-    p = skip_space(p + 1);
-    if (*p == '-' || *p == '+') sign = *p++ == '-' ? -1 : 1;
-    *pp = p;
-    if (!isdigit((unsigned char)*p)) return 0;
-    while (isdigit((unsigned char)*p)) {
-        n = n * 10 + (*p - '0');
-        if (n > 64) {*pp = p; return 0;}
-        p++;
+    if (*p == '^') {
+        /* m^2, s^-1 */
+        p = skip_space(p + 1);
+        if (*p == '-' || *p == '+') sign = *p++ == '-' ? -1 : 1;
+        else if ((len = utf8_match(p, "\xE2\x88\x92"))) {sign = -1; p += len;}
+        *pp = p;
+        if (!te_isdigit((unsigned char)*p)) return 0;
+        while (te_isdigit((unsigned char)*p)) {
+            n = n * 10 + (*p - '0');
+            if (n > 64) {*pp = p; return 0;}
+            p++;
+        }
+    } else if ((len = superscript(p, &digit))) {
+        /* m², s⁻¹ */
+        if (digit < 0) {
+            sign = digit == -1 ? -1 : 1;
+            p += len;
+            *pp = p;
+            if (!(len = superscript(p, &digit)) || digit < 0) return 0;
+        }
+        while ((len = superscript(p, &digit)) && digit >= 0) {
+            n = n * 10 + digit;
+            if (n > 64) {*pp = p; return 0;}
+            p += len;
+        }
+    } else {
+        return 1;
     }
     n *= sign;
     *f = pow(*f, n);
@@ -551,13 +615,14 @@ static int unit_expr(const char **pp, double *f, te_dim *d, int depth) {
     if (!unit_term(pp, f, d, depth)) return 0;
     for (;;) {
         const char *p = skip_space(*pp);
+        const int times = unit_times(p);
         double f2;
         te_dim d2;
-        if (*p != '*' && *p != '/') return 1;
-        *pp = p + 1;
+        if (!times && *p != '/') return 1;
+        *pp = p + (times ? times : 1);
         if (!unit_term(pp, &f2, &d2, depth)) return 0;
-        if (*p == '*') *f *= f2; else *f /= f2;
-        dim_combine(d, d, &d2, *p == '*' ? 1 : -1);
+        if (times) *f *= f2; else *f /= f2;
+        dim_combine(d, d, &d2, times ? 1 : -1);
     }
 }
 
@@ -682,11 +747,11 @@ static double parse_number(state *s) {
     double value = 0.0;
 
     if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X') &&
-        isxdigit((unsigned char)p[2])) {
+        te_isxdigit((unsigned char)p[2])) {
         p += 2;
-        while (isxdigit((unsigned char)p[0])) {
+        while (te_isxdigit((unsigned char)p[0])) {
             const char c = p[0];
-            const int d = isdigit((unsigned char)c) ? c - '0' :
+            const int d = te_isdigit((unsigned char)c) ? c - '0' :
                           (c >= 'a' ? c - 'a' + 10 : c - 'A' + 10);
             value = value * 16.0 + d;
             p++;
@@ -694,14 +759,14 @@ static double parse_number(state *s) {
     } else {
         int exponent = 0, digits = 0;
 
-        while (isdigit((unsigned char)p[0])) {
+        while (te_isdigit((unsigned char)p[0])) {
             value = value * 10.0 + (p[0] - '0');
             p++; digits++;
         }
 
         if (p[0] == '.') {
             p++;
-            while (isdigit((unsigned char)p[0])) {
+            while (te_isdigit((unsigned char)p[0])) {
                 value = value * 10.0 + (p[0] - '0');
                 p++; digits++; exponent--;
             }
@@ -726,8 +791,8 @@ static double parse_number(state *s) {
                 ep++;
             }
 
-            if (isdigit((unsigned char)ep[0])) {
-                while (isdigit((unsigned char)ep[0])) {
+            if (te_isdigit((unsigned char)ep[0])) {
+                while (te_isdigit((unsigned char)ep[0])) {
                     if (e < 100000000) e = e * 10 + (ep[0] - '0');
                     ep++;
                 }
@@ -774,20 +839,20 @@ static void next_token(state *s) {
             return;
         }
 
-        if (isdigit((unsigned char)s->next[0]) || s->next[0] == '.') {
+        if (te_isdigit((unsigned char)s->next[0]) || s->next[0] == '.') {
             const double value = parse_number(s);
             if (!s->is_complex) {
                 s->value = value;
-            } else if (s->next[0] == 'i' && !isalnum((unsigned char)s->next[1]) && s->next[1] != '_') {
+            } else if (s->next[0] == 'i' && !te_isalnum((unsigned char)s->next[1]) && s->next[1] != '_') {
                 /* Imaginary literal, e.g. 2i, unless the i starts a name. */
                 s->next++;
                 s->cvalue = make_complex(0.0, value);
             } else {
                 s->cvalue = value;
             }
-        } else if (isalpha((unsigned char)s->next[0])) {
+        } else if (te_isalpha((unsigned char)s->next[0])) {
             const char *start = s->next;
-            while (isalnum((unsigned char)s->next[0]) || s->next[0] == '_') s->next++;
+            while (te_isalnum((unsigned char)s->next[0]) || s->next[0] == '_') s->next++;
 
             const te_variable *var = find_lookup(s, start, s->next - start);
 #ifdef TE_UNITS
@@ -812,6 +877,10 @@ static void next_token(state *s) {
                 /* Not a type the header defines. */
                 s->type = TOK_ERROR;
             }
+        } else if (strncmp(s->next, "\xE2\x88\x92", 3) == 0) {
+            /* U+2212 MINUS SIGN, as pasted from typeset text. */
+            s->next += 3;
+            infix(s, sub, PREC_SUM);
         } else if (s->is_complex && strchr("%!=<>&|", s->next[0])) {
             /* Comparisons, logic and modulo have no complex meaning. */
             s->next++;
