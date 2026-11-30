@@ -4,10 +4,13 @@ example
 example2
 example3
 example4
+example5
 repl
 repl-readline
 smoke
 smoke_pr
+smoke_units
+smoke_units_pr
 static_mem
 *.exe
 

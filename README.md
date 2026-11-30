@@ -25,6 +25,7 @@ binding of variables, and complex numbers.
 - Supports comparison (==, !=, <, <=, >, >=) and logical (&&, ||, !) operators.
 - Exposes standard C math functions (sin, sqrt, ln, etc.).
 - Evaluates complex expressions too (`sqrt(-4) + 3i`), from the same parser.
+- Optional physical units (`90[km/h] * 2[h]`), checked at compile time.
 - Can add custom functions and variables easily.
 - Can bind variables at eval-time.
 - Released under the zlib license - free for nearly any use.
@@ -67,6 +68,14 @@ and a complex counterpart for the first three (see [Complex numbers](#complex-nu
     te_complex te_interp_complex(const char *expression, int *error);
     te_expr *te_compile_complex(const char *expression, const te_variable *variables, int var_count, int *error);
     te_complex te_eval_complex(const te_expr *expr);
+```
+
+and, when compiled with `TE_UNITS`, versions with physical units (see [Units](#units)):
+
+```C
+    double te_interp_units(const char *expression, const char *result_unit, int *error);
+    te_expr *te_compile_units(const char *expression, const te_variable *variables, int var_count, const char *result_unit, int *error);
+    te_expr *te_compile_units_complex(const char *expression, const te_variable *variables, int var_count, const char *result_unit, int *error);
 ```
 
 ## te_interp
@@ -243,6 +252,58 @@ value with a zero imaginary part. `te_eval` accepts an expression from
 `te_compile_complex`, and returns the real part if the result is real, or NaN
 otherwise.
 
+## Units
+
+Define `TE_UNITS` when compiling `tinyexpr.c` (and your own code, for the
+declarations) to enable the `_units` functions. They parse the same grammar,
+plus units in square brackets:
+
+```C
+    int err;
+    double d = te_interp_units("90[km/h] * 2[h] + 500[m]", "km", &err); /* 180.5 */
+    double f = te_interp_units("5[kg] * 9.81[m/s^2]", "N", &err);       /* 49.05 */
+    double a = te_interp_units("1[m] + 1[s]", NULL, &err);              /* NaN, err = 11 */
+```
+
+- A unit follows a number (`5[km]`, `2.5e3[mA]`, `4i[V]`) or stands on its
+  own (`x*[m]`). There is no implicit multiplication, so `(1+2)[m]` and `x[m]`
+  are errors: write `(1+2)*[m]` and `x*[m]`.
+- Inside the brackets, units combine with `*`, `/`, integer powers and
+  parentheses: `[kg*m^2/s^2]`, `[J/(kg*K)]`, `[s^-1]`, `[1/s]`.
+- Bound variables take their unit from the new last field of `te_variable`,
+  and are converted as they are read. Without a unit they are dimensionless.
+  `te_compile` ignores the field, so existing code is unaffected.
+
+```C
+    double v, t;
+    te_variable vars[] = {{"v", &v, TE_VARIABLE, 0, "km/h"}, {"t", &t, TE_VARIABLE, 0, "min"}};
+    te_expr *n = te_compile_units("v*t", vars, 2, "km", &err);
+    v = 72; t = 30;
+    te_eval(n); /* 36 */
+    te_free(n);
+```
+
+- The result is in `result_unit`, or in SI base units if it is `NULL`. If the
+  result does not have the dimension of `result_unit`, compiling fails with
+  `*error` set to -2 (or -3 if `result_unit` is not a valid unit).
+- Dimensions are checked when compiling, and an error is reported at its
+  position like a syntax error. `+`, `-`, `%`, comparisons and `atan2` need
+  equal dimensions. `sqrt` halves them and `^` multiplies them, but a base with
+  a dimension needs an exponent known at compile time (`x^2`, not `x^y`).
+  `abs`, `floor`, `ceil`, `re`, `im` and `conj` keep the dimension; other
+  functions, `!`, `&&`, `||` and custom functions need dimensionless values.
+- Units are converted to SI when compiling, so `floor` and `ceil` act on the
+  SI value, and evaluation costs the same as without units: constants fold,
+  and a variable with a non-SI unit costs one multiplication.
+
+Available units, with SI prefixes (`Y` to `y`, `u` or `µ` for micro) where
+marked with *: m\*, g\*, s\*, A\*, K\*, mol\*, cd\*, rad\*, sr, deg (or °),
+Hz\*, N\*, Pa\*, J\*, W\*, C\*, V\*, F\*, ohm\* (or Ω), S\*, Wb\*, T\*, H\*,
+L\* (or l), t\* (tonne), eV\*, Wh\*, cal\*, bar\*, min, h, d, in, ft, yd, mi,
+nmi, kn, lb, oz, atm, psi. A whole name wins over a prefix, so `min` is a
+minute and `Pa` a pascal. Temperatures are in kelvin only: °C and °F are not
+proportional to K, so they cannot be converted by a factor.
+
 ## Binding to Custom Functions
 
 TinyExpr can also call to custom functions implemented in C. Here is a short example:
@@ -386,6 +447,8 @@ That will match how many scripting languages do it (e.g. Python, Ruby).
 
 Also, if you'd like `log` to default to the natural log instead of `log10`,
 then you can define `TE_NAT_LOG`.
+
+Define `TE_UNITS` to enable the `_units` functions (see [Units](#units)).
 
 TinyExpr limits expression nesting (parentheses and function application) to
 512 levels, so that deeply nested input fails with a parse error instead of

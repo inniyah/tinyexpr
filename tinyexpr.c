@@ -37,6 +37,10 @@ For log = base 10 log do nothing
 For log = natural log uncomment the next line. */
 /* #define TE_NAT_LOG */
 
+/* Physical units
+For te_*_units, with units in brackets (90[km/h]), uncomment the next line. */
+/* #define TE_UNITS */
+
 #include "tinyexpr.h"
 #include <stdlib.h>
 #include <math.h>
@@ -57,7 +61,7 @@ For log = natural log uncomment the next line. */
 
 enum {
     TOK_NULL = TE_CLOSURE7+1, TOK_ERROR, TOK_END, TOK_SEP,
-    TOK_OPEN, TOK_CLOSE, TOK_NUMBER, TOK_VARIABLE, TOK_INFIX
+    TOK_OPEN, TOK_CLOSE, TOK_NUMBER, TOK_VARIABLE, TOK_INFIX, TOK_UNIT
 };
 
 /* Binary operator precedence, lowest first. PREC_NONE marks tokens that
@@ -74,6 +78,13 @@ enum {TE_CONSTANT = 1};
 enum {TE_FLAG_COMPLEX = 64};
 
 
+#ifdef TE_UNITS
+/* Exponents of the SI base quantities m, kg, s, A, K, mol and cd, in
+   twelfths, so that square and cube roots of units stay exact. */
+#define TE_DIM_DEN 12
+typedef struct te_dim {int e[7];} te_dim;
+#endif
+
 typedef struct state {
     const char *next;
     int type;
@@ -86,6 +97,14 @@ typedef struct state {
     int applied_unary;
     int depth;
     int is_complex;
+#ifdef TE_UNITS
+    int units;                      /* Brackets are accepted. */
+    te_dim dim;                     /* Dimension of the last parsed node. */
+    double ufactor; te_dim udim;    /* Value of a TOK_UNIT. */
+    const char *unit;               /* Unit of a TOK_VARIABLE. */
+    const te_variable *var;         /* Entry of a function token... */
+    int builtin;                    /* ...and whether it is a builtin. */
+#endif
 } state;
 
 
@@ -339,6 +358,316 @@ static te_complex c_negate(te_complex a) {return make_complex(0.0 - creal(a), 0.
 static te_complex c_comma(te_complex a, te_complex b) {(void)a; return b;}
 
 
+#ifdef TE_UNITS
+
+static double eval(const te_expr *n);
+static te_complex eval_complex(const te_expr *n);
+static void to_complex(te_expr *n);
+
+typedef struct te_unit {
+    const char *name;
+    double factor;          /* Value in SI base units. */
+    signed char d[7];       /* Dimension: m, kg, s, A, K, mol, cd. */
+    char prefixable;        /* Accepts SI prefixes (km, mA...). */
+} te_unit;
+
+static const te_unit unit_table[] = {
+    {"m",   1,      {1,0,0,0,0,0,0}, 1},
+    {"g",   1e-3,   {0,1,0,0,0,0,0}, 1},
+    {"s",   1,      {0,0,1,0,0,0,0}, 1},
+    {"A",   1,      {0,0,0,1,0,0,0}, 1},
+    {"K",   1,      {0,0,0,0,1,0,0}, 1},
+    {"mol", 1,      {0,0,0,0,0,1,0}, 1},
+    {"cd",  1,      {0,0,0,0,0,0,1}, 1},
+    {"rad", 1,      {0,0,0,0,0,0,0}, 1},
+    {"sr",  1,      {0,0,0,0,0,0,0}, 0},
+    {"deg", 3.14159265358979323846 / 180, {0,0,0,0,0,0,0}, 0},
+    {"\xC2\xB0", 3.14159265358979323846 / 180, {0,0,0,0,0,0,0}, 0}, /* ° */
+    {"Hz",  1,      {0,0,-1,0,0,0,0}, 1},
+    {"N",   1,      {1,1,-2,0,0,0,0}, 1},
+    {"Pa",  1,      {-1,1,-2,0,0,0,0}, 1},
+    {"J",   1,      {2,1,-2,0,0,0,0}, 1},
+    {"W",   1,      {2,1,-3,0,0,0,0}, 1},
+    {"C",   1,      {0,0,1,1,0,0,0}, 1},
+    {"V",   1,      {2,1,-3,-1,0,0,0}, 1},
+    {"F",   1,      {-2,-1,4,2,0,0,0}, 1},
+    {"ohm", 1,      {2,1,-3,-2,0,0,0}, 1},
+    {"\xCE\xA9", 1, {2,1,-3,-2,0,0,0}, 1}, /* Ω */
+    {"S",   1,      {-2,-1,3,2,0,0,0}, 1},
+    {"Wb",  1,      {2,1,-2,-1,0,0,0}, 1},
+    {"T",   1,      {0,1,-2,-1,0,0,0}, 1},
+    {"H",   1,      {2,1,-2,-2,0,0,0}, 1},
+    {"L",   1e-3,   {3,0,0,0,0,0,0}, 1},
+    {"l",   1e-3,   {3,0,0,0,0,0,0}, 1},
+    {"t",   1e3,    {0,1,0,0,0,0,0}, 1},
+    {"eV",  1.602176634e-19, {2,1,-2,0,0,0,0}, 1},
+    {"Wh",  3600,   {2,1,-2,0,0,0,0}, 1},
+    {"cal", 4.184,  {2,1,-2,0,0,0,0}, 1},
+    {"bar", 1e5,    {-1,1,-2,0,0,0,0}, 1},
+    {"min", 60,     {0,0,1,0,0,0,0}, 0},
+    {"h",   3600,   {0,0,1,0,0,0,0}, 0},
+    {"d",   86400,  {0,0,1,0,0,0,0}, 0},
+    {"in",  0.0254, {1,0,0,0,0,0,0}, 0},
+    {"ft",  0.3048, {1,0,0,0,0,0,0}, 0},
+    {"yd",  0.9144, {1,0,0,0,0,0,0}, 0},
+    {"mi",  1609.344, {1,0,0,0,0,0,0}, 0},
+    {"nmi", 1852,   {1,0,0,0,0,0,0}, 0},
+    {"kn",  1852.0 / 3600, {1,0,-1,0,0,0,0}, 0},
+    {"lb",  0.45359237, {0,1,0,0,0,0,0}, 0},
+    {"oz",  0.028349523125, {0,1,0,0,0,0,0}, 0},
+    {"atm", 101325, {-1,1,-2,0,0,0,0}, 0},
+    {"psi", 6894.757293168361, {-1,1,-2,0,0,0,0}, 0},
+};
+
+static const struct {const char *name; double scale; int divide;} prefixes[] = {
+    /* "da" before "d", so that "dam" is a decametre. */
+    {"Y", 1e24, 0}, {"Z", 1e21, 0}, {"E", 1e18, 0}, {"P", 1e15, 0},
+    {"T", 1e12, 0}, {"G", 1e9, 0}, {"M", 1e6, 0}, {"k", 1e3, 0},
+    {"h", 1e2, 0}, {"da", 1e1, 0}, {"d", 1e1, 1}, {"c", 1e2, 1},
+    {"m", 1e3, 1}, {"u", 1e6, 1}, {"\xC2\xB5", 1e6, 1} /* µ */,
+    {"n", 1e9, 1}, {"p", 1e12, 1}, {"f", 1e15, 1}, {"a", 1e18, 1},
+    {"z", 1e21, 1}, {"y", 1e24, 1}
+};
+
+static const te_unit *find_unit(const char *name, int len) {
+    int i;
+    for (i = 0; i < (int)(sizeof(unit_table) / sizeof(*unit_table)); ++i) {
+        if (strncmp(name, unit_table[i].name, len) == 0 && unit_table[i].name[len] == '\0') return unit_table + i;
+    }
+    return 0;
+}
+
+static int lookup_unit(const char *name, int len, double *f, te_dim *d) {
+    /* A whole name wins over prefix + unit, so "min" is a minute and "Pa"
+       a pascal, not a milli-inch or a peta-year. */
+    const te_unit *u = find_unit(name, len);
+    double factor = u ? u->factor : 0.0;
+    int i;
+    for (i = 0; !u && i < (int)(sizeof(prefixes) / sizeof(*prefixes)); ++i) {
+        const int plen = strlen(prefixes[i].name);
+        if (plen >= len || strncmp(name, prefixes[i].name, plen) != 0) continue;
+        u = find_unit(name + plen, len - plen);
+        if (u && !u->prefixable) u = 0;
+        if (u) factor = prefixes[i].divide ? u->factor / prefixes[i].scale : u->factor * prefixes[i].scale;
+    }
+    if (!u) return 0;
+    *f = factor;
+    for (i = 0; i < 7; ++i) d->e[i] = u->d[i] * TE_DIM_DEN;
+    return 1;
+}
+
+
+static int dim_zero(const te_dim *a) {
+    int i;
+    for (i = 0; i < 7; ++i) if (a->e[i]) return 0;
+    return 1;
+}
+
+static int dim_eq(const te_dim *a, const te_dim *b) {
+    return memcmp(a, b, sizeof(te_dim)) == 0;
+}
+
+static void dim_combine(te_dim *r, const te_dim *a, const te_dim *b, int sign) {
+    int i;
+    for (i = 0; i < 7; ++i) r->e[i] = a->e[i] + sign * b->e[i];
+}
+
+static int dim_scale(te_dim *r, const te_dim *a, double p) {
+    /* Raises a dimension to the power p; fails unless every exponent stays
+       a whole number of twelfths. */
+    te_dim t;
+    int i;
+    if (!isfinite(p)) return 0;
+    for (i = 0; i < 7; ++i) {
+        const double v = a->e[i] * p, rv = floor(v + 0.5);
+        if (fabs(v - rv) > 1e-9 * (fabs(v) > 1.0 ? fabs(v) : 1.0) || fabs(rv) > 1000 * TE_DIM_DEN) return 0;
+        t.e[i] = (int)rv;
+    }
+    *r = t;
+    return 1;
+}
+
+
+/* Unit expressions, as in [kg*m^2/s^2] or [J/(kg*K)]:
+       <uexpr>  =  <uterm> {("*" | "/") <uterm>}
+       <uterm>  =  <uatom> ["^" ["-" | "+"] <digits>]
+       <uatom>  =  <name> | "1" | "(" <uexpr> ")"
+   On failure, *pp is left at the offending character. */
+
+static const char *skip_space(const char *p) {
+    while (*p == ' ' || *p == '\t') p++;
+    return p;
+}
+
+static int unit_expr(const char **pp, double *f, te_dim *d, int depth);
+
+static int unit_atom(const char **pp, double *f, te_dim *d, int depth) {
+    const char *p = skip_space(*pp), *start = p;
+    *pp = p;
+    if (*p == '(') {
+        if (depth >= 16) return 0;
+        *pp = p + 1;
+        if (!unit_expr(pp, f, d, depth + 1)) return 0;
+        *pp = skip_space(*pp);
+        if (**pp != ')') return 0;
+        (*pp)++;
+        return 1;
+    }
+    if (*p == '1' && !isdigit((unsigned char)p[1]) && p[1] != '.') {
+        *f = 1.0;
+        memset(d, 0, sizeof(*d));
+        *pp = p + 1;
+        return 1;
+    }
+    while (isalpha((unsigned char)*p) || (unsigned char)*p >= 0x80) p++;
+    if (p == start || !lookup_unit(start, p - start, f, d)) return 0;
+    *pp = p;
+    return 1;
+}
+
+static int unit_term(const char **pp, double *f, te_dim *d, int depth) {
+    const char *p;
+    int n = 0, sign = 1, i;
+    if (!unit_atom(pp, f, d, depth)) return 0;
+    p = skip_space(*pp);
+    if (*p != '^') return 1;
+    p = skip_space(p + 1);
+    if (*p == '-' || *p == '+') sign = *p++ == '-' ? -1 : 1;
+    *pp = p;
+    if (!isdigit((unsigned char)*p)) return 0;
+    while (isdigit((unsigned char)*p)) {
+        n = n * 10 + (*p - '0');
+        if (n > 64) {*pp = p; return 0;}
+        p++;
+    }
+    n *= sign;
+    *f = pow(*f, n);
+    for (i = 0; i < 7; ++i) d->e[i] *= n;
+    *pp = p;
+    return 1;
+}
+
+static int unit_expr(const char **pp, double *f, te_dim *d, int depth) {
+    if (!unit_term(pp, f, d, depth)) return 0;
+    for (;;) {
+        const char *p = skip_space(*pp);
+        double f2;
+        te_dim d2;
+        if (*p != '*' && *p != '/') return 1;
+        *pp = p + 1;
+        if (!unit_term(pp, &f2, &d2, depth)) return 0;
+        if (*p == '*') *f *= f2; else *f /= f2;
+        dim_combine(d, d, &d2, *p == '*' ? 1 : -1);
+    }
+}
+
+static int parse_unit(const char *str, char end, double *f, te_dim *d, const char **stop) {
+    /* Parses a whole unit expression up to the character end. */
+    const char *p = str;
+    const int ok = unit_expr(&p, f, d, 0) && *(p = skip_space(p)) == end;
+    if (stop) *stop = p;
+    return ok;
+}
+
+
+static void unit_token(state *s) {
+    /* Called after a "[". */
+    const char *stop;
+    if (s->units && parse_unit(s->next, ']', &s->ufactor, &s->udim, &stop)) {
+        s->type = TOK_UNIT;
+        s->next = stop + 1;
+    } else {
+        s->type = TOK_ERROR;
+        if (s->units) s->next = *stop ? stop + 1 : stop;
+    }
+}
+
+
+static te_expr *new_constant(const state *s, double value) {
+    te_expr *ret = new_expr(TE_CONSTANT, 0);
+    CHECK_NULL(ret);
+    if (s->is_complex) ret->cvalue = value; else ret->value = value;
+    return ret;
+}
+
+
+static int is_constant_tree(const te_expr *n) {
+    int i;
+    if (n->type == TE_CONSTANT) return 1;
+    if (!IS_FUNCTION(n->type) || IS_CLOSURE(n->type) || !IS_PURE(n->type)) return 0;
+    for (i = 0; i < ARITY(n->type); ++i) {
+        if (!is_constant_tree(n->parameters[i])) return 0;
+    }
+    return 1;
+}
+
+static int pow_dim(const state *s, const te_dim *a, te_expr *exponent, te_dim *out) {
+    /* Dimension of a^exponent, for a dimensionless exponent. A dimensioned
+       base needs an exponent known at compile time: m^2, not m^x. */
+    double p;
+    if (dim_zero(a)) {
+        memset(out, 0, sizeof(*out));
+        return 1;
+    }
+    if (!is_constant_tree(exponent)) return 0;
+    if (s->is_complex) {
+        to_complex(exponent);
+        const te_complex z = eval_complex(exponent);
+        if (cimag(z) != 0.0) return 0;
+        p = creal(z);
+    } else {
+        p = eval(exponent);
+    }
+    return dim_scale(out, a, p);
+}
+
+static int op_dim(const state *s, const void *function, const te_dim *a, const te_dim *b, te_expr *rhs, te_dim *out) {
+    /* Dimension of a binary operator applied to dimensions a and b. */
+    te_dim r;
+    memset(&r, 0, sizeof(r));
+    if (function == add || function == sub || function == fmod) {
+        if (!dim_eq(a, b)) return 0;
+        r = *a;
+    } else if (function == mul || function == divide) {
+        dim_combine(&r, a, b, function == mul ? 1 : -1);
+    } else if (function == pow) {
+        if (!dim_zero(b) || !pow_dim(s, a, rhs, &r)) return 0;
+    } else if (function == comma) {
+        r = *b;
+    } else if (function == logical_and || function == logical_or) {
+        if (!dim_zero(a) || !dim_zero(b)) return 0;
+    } else {
+        /* Comparisons. */
+        if (!dim_eq(a, b)) return 0;
+    }
+    *out = r;
+    return 1;
+}
+
+static int func_dim(const state *s, const char *name, const te_dim *args, te_expr *n, te_dim *out) {
+    /* Dimension of a function call. name is NULL for user functions, which
+       take and return dimensionless values. */
+    static const char *const keep[] = {"abs", "ceil", "conj", "floor", "im", "re"};
+    int i;
+    memset(out, 0, sizeof(*out));
+    if (name) {
+        for (i = 0; i < (int)(sizeof(keep) / sizeof(*keep)); ++i) {
+            if (strcmp(name, keep[i]) == 0) {*out = args[0]; return 1;}
+        }
+        if (strcmp(name, "sqrt") == 0) return dim_scale(out, &args[0], 0.5);
+        if (strcmp(name, "pow") == 0) return op_dim(s, pow, &args[0], &args[1], n->parameters[1], out);
+        if (strcmp(name, "atan2") == 0) return dim_eq(&args[0], &args[1]);
+        if (strcmp(name, "arg") == 0) return 1;
+    }
+    for (i = 0; i < ARITY(n->type); ++i) {
+        if (!dim_zero(&args[i])) return 0;
+    }
+    return 1;
+}
+
+#endif /* TE_UNITS */
+
+
 /* Powers of ten up to 1e22 are exact doubles, so dividing by one gives a
    correctly rounded literal where multiplying by pow(10, -n) was an ulp off. */
 static const double exact_pow10[] = {
@@ -461,7 +790,14 @@ static void next_token(state *s) {
             while (isalnum((unsigned char)s->next[0]) || s->next[0] == '_') s->next++;
 
             const te_variable *var = find_lookup(s, start, s->next - start);
+#ifdef TE_UNITS
+            s->builtin = !var;
+#endif
             if (!var) var = find_builtin(s, start, s->next - start);
+#ifdef TE_UNITS
+            s->var = var;
+            if (var) s->unit = var->unit;
+#endif
 
             if (!var) {
                 s->type = TOK_ERROR;
@@ -498,6 +834,9 @@ static void next_token(state *s) {
                 case ')': s->type = TOK_CLOSE; break;
                 case ',': s->type = TOK_SEP; s->function = comma; s->prec = PREC_LIST; break;
                 case ' ': case '\t': case '\n': case '\r': break;
+#ifdef TE_UNITS
+                case '[': unit_token(s); break;
+#endif
                 default: s->type = TOK_ERROR; break;
             }
         }
@@ -512,6 +851,13 @@ static te_expr *base(state *s) {
     /* <base>      =    <constant> | <variable> | <function-0> {"(" ")"} | <function-1> <power> | <function-X> "(" <expr> {"," <expr>} ")" | "(" <list> ")" */
     te_expr *ret;
     int arity;
+#ifdef TE_UNITS
+    /* Dimension of this node, and of the arguments of a function. */
+    te_dim d, args[7];
+    memset(&d, 0, sizeof(d));
+    memset(args, 0, sizeof(args));
+    const char *fname = NULL;
+#endif
 
     switch (TYPE_MASK(s->type)) {
         case TOK_NUMBER:
@@ -520,13 +866,46 @@ static te_expr *base(state *s) {
 
             if (s->is_complex) ret->cvalue = s->cvalue; else ret->value = s->value;
             next_token(s);
+#ifdef TE_UNITS
+            /* A number with a unit, as in 90[km/h]. */
+            if (s->type == TOK_UNIT) {
+                if (s->is_complex) ret->cvalue *= s->ufactor; else ret->value *= s->ufactor;
+                d = s->udim;
+                next_token(s);
+            }
+#endif
             break;
+
+#ifdef TE_UNITS
+        case TYPE_MASK(TOK_UNIT):
+            /* A unit on its own, as in x*[m]. (TOK_UNIT is above 0x1F.) */
+            ret = new_constant(s, s->ufactor);
+            CHECK_NULL(ret);
+
+            d = s->udim;
+            next_token(s);
+            break;
+#endif
 
         case TOK_VARIABLE:
             ret = new_expr(TE_VARIABLE, 0);
             CHECK_NULL(ret);
 
             ret->bound = s->bound;
+#ifdef TE_UNITS
+            if (s->units && s->unit && *s->unit) {
+                /* Converts the variable to SI as it is read. */
+                double f;
+                if (!parse_unit(s->unit, '\0', &f, &d, NULL)) {
+                    s->type = TOK_ERROR;
+                    break;
+                }
+                if (f != 1.0) {
+                    ret = new_fun(TE_FUNCTION2 | TE_FLAG_PURE, mul, ret, new_constant(s, f));
+                    CHECK_NULL(ret);
+                }
+            }
+#endif
             next_token(s);
             break;
 
@@ -535,6 +914,9 @@ static te_expr *base(state *s) {
         case TE_CLOSURE0: case TE_CLOSURE1: case TE_CLOSURE2: case TE_CLOSURE3:
         case TE_CLOSURE4: case TE_CLOSURE5: case TE_CLOSURE6: case TE_CLOSURE7:
             arity = ARITY(s->type);
+#ifdef TE_UNITS
+            if (s->builtin) fname = s->var->name;
+#endif
 
             ret = new_expr(s->type, 0);
             CHECK_NULL(ret);
@@ -546,12 +928,18 @@ static te_expr *base(state *s) {
             if (arity == 1) {
                 ret->parameters[0] = power(s);
                 CHECK_NULL(ret->parameters[0], te_free(ret));
+#ifdef TE_UNITS
+                args[0] = s->dim;
+#endif
             } else if (s->type == TOK_OPEN) {
                 int i = 0;
                 next_token(s);
                 while (i < arity) {
                     ret->parameters[i] = binary(s, PREC_OR);
                     CHECK_NULL(ret->parameters[i], te_free(ret));
+#ifdef TE_UNITS
+                    args[i] = s->dim;
+#endif
                     i++;
                     if (i < arity) {
                         if (s->type != TOK_SEP) break;
@@ -567,12 +955,18 @@ static te_expr *base(state *s) {
                 /* Parentheses are optional only on a 0-arity function. */
                 s->type = TOK_ERROR;
             }
+#ifdef TE_UNITS
+            if (s->units && s->type != TOK_ERROR && !func_dim(s, fname, args, ret, &d)) s->type = TOK_ERROR;
+#endif
             break;
 
         case TOK_OPEN:
             next_token(s);
             ret = binary(s, PREC_LIST);
             CHECK_NULL(ret);
+#ifdef TE_UNITS
+            d = s->dim;
+#endif
 
             if (s->type != TOK_CLOSE) {
                 s->type = TOK_ERROR;
@@ -590,6 +984,9 @@ static te_expr *base(state *s) {
             break;
     }
 
+#ifdef TE_UNITS
+    s->dim = d;
+#endif
     return ret;
 }
 
@@ -621,6 +1018,14 @@ static te_expr *power(state *s) {
 
     if (f) ret = new_fun(TE_FUNCTION1 | TE_FLAG_PURE, f, ret, NULL);
 
+#ifdef TE_UNITS
+    /* "-" keeps the dimension; "!" needs and gives a dimensionless value. */
+    if (logical) {
+        if (s->units && s->type != TOK_ERROR && !dim_zero(&s->dim)) s->type = TOK_ERROR;
+        memset(&s->dim, 0, sizeof(s->dim));
+    }
+#endif
+
     /* Distinguishes "-1" from "(-1)" for factor(), which must only hoist
        unary operators actually written to the left of a "^". Set last so
        nested parsing inside base() can't clobber it. */
@@ -635,6 +1040,11 @@ static te_expr *factor(state *s) {
     /* <factor>    =    <power> {"^" <power>} */
     te_expr *ret = power(s);
     CHECK_NULL(ret);
+
+#ifdef TE_UNITS
+    te_dim d = s->dim;
+    int exponents_ok = 1;
+#endif
 
     const void *left_function = NULL;
 
@@ -656,6 +1066,9 @@ static te_expr *factor(state *s) {
         te_expr *p = power(s);
         CHECK_NULL(p, te_free(ret));
         const int p_unary = s->applied_unary;
+#ifdef TE_UNITS
+        if (!dim_zero(&s->dim)) exponents_ok = 0;
+#endif
 
         if (slot) {
             te_expr *insert = NEW_EXPR(TE_FUNCTION2 | TE_FLAG_PURE, *slot, p);
@@ -671,11 +1084,21 @@ static te_expr *factor(state *s) {
         }
     }
 
+#ifdef TE_UNITS
+    /* ret is now the top "^", and its exponent is the whole chain. */
+    if (slot && s->units && s->type != TOK_ERROR) {
+        if (!exponents_ok || !pow_dim(s, &d, ret->parameters[1], &d)) s->type = TOK_ERROR;
+    }
+#endif
+
     if (left_function) {
         ret = new_fun(TE_FUNCTION1 | TE_FLAG_PURE, left_function, ret, NULL);
         CHECK_NULL(ret);
     }
 
+#ifdef TE_UNITS
+    s->dim = d;
+#endif
     return ret;
 }
 #else
@@ -702,14 +1125,23 @@ static te_expr *binary(state *s, int prec) {
        <pow>       =    <power>  {"^" <power>}   (only without TE_POW_FROM_RIGHT) */
     te_expr *ret = operand(s, prec);
     CHECK_NULL(ret);
+#ifdef TE_UNITS
+    te_dim d = s->dim;
+#endif
 
     while ((s->type == TOK_INFIX || s->type == TOK_SEP) && s->prec == prec) {
         const void *function = s->function;
         next_token(s);
         ret = new_fun(TE_FUNCTION2 | TE_FLAG_PURE, function, ret, operand(s, prec));
         CHECK_NULL(ret);
+#ifdef TE_UNITS
+        if (s->units && s->type != TOK_ERROR && !op_dim(s, function, &d, &s->dim, ret->parameters[1], &d)) s->type = TOK_ERROR;
+#endif
     }
 
+#ifdef TE_UNITS
+    s->dim = d;
+#endif
     return ret;
 }
 
@@ -872,8 +1304,14 @@ static void optimize(te_expr *n, int is_complex) {
 }
 
 
-static te_expr *compile(const char *expression, const te_variable *variables, int var_count, int *error, int is_complex) {
+static te_expr *compile(const char *expression, const te_variable *variables, int var_count, int *error, int is_complex, int units, const char *result_unit) {
     state s;
+#ifdef TE_UNITS
+    memset(&s, 0, sizeof(s));
+    s.units = units;
+#else
+    (void)units; (void)result_unit;
+#endif
     s.next = expression;
     s.lookup = variables;
     s.lookup_len = var_count;
@@ -896,6 +1334,32 @@ static te_expr *compile(const char *expression, const te_variable *variables, in
         return NULL;
     }
 
+#ifdef TE_UNITS
+    if (units) {
+        /* Converts the SI result to result_unit. */
+        double f = 1.0;
+        te_dim d;
+        memset(&d, 0, sizeof(d));
+        if (result_unit && !parse_unit(result_unit, '\0', &f, &d, NULL)) {
+            te_free(root);
+            if (error) *error = -3;
+            return NULL;
+        }
+        if (result_unit && !dim_eq(&d, &s.dim)) {
+            te_free(root);
+            if (error) *error = -2;
+            return NULL;
+        }
+        if (f != 1.0) {
+            root = new_fun(TE_FUNCTION2 | TE_FLAG_PURE, divide, root, new_constant(&s, f));
+            if (!root) {
+                if (error) *error = -1;
+                return NULL;
+            }
+        }
+    }
+#endif
+
     if (is_complex) to_complex(root);
     optimize(root, is_complex);
 
@@ -908,12 +1372,12 @@ static te_expr *compile(const char *expression, const te_variable *variables, in
 
 
 te_expr *te_compile(const char *expression, const te_variable *variables, int var_count, int *error) {
-    return compile(expression, variables, var_count, error, 0);
+    return compile(expression, variables, var_count, error, 0, 0, NULL);
 }
 
 
 te_expr *te_compile_complex(const char *expression, const te_variable *variables, int var_count, int *error) {
-    return compile(expression, variables, var_count, error, 1);
+    return compile(expression, variables, var_count, error, 1, 0, NULL);
 }
 
 
@@ -931,6 +1395,26 @@ te_complex te_interp_complex(const char *expression, int *error) {
     te_free(n);
     return ret;
 }
+
+#ifdef TE_UNITS
+te_expr *te_compile_units(const char *expression, const te_variable *variables, int var_count, const char *result_unit, int *error) {
+    return compile(expression, variables, var_count, error, 0, 1, result_unit);
+}
+
+
+te_expr *te_compile_units_complex(const char *expression, const te_variable *variables, int var_count, const char *result_unit, int *error) {
+    return compile(expression, variables, var_count, error, 1, 1, result_unit);
+}
+
+
+double te_interp_units(const char *expression, const char *result_unit, int *error) {
+    te_expr *n = te_compile_units(expression, 0, 0, result_unit, error);
+    const double ret = n ? te_eval(n) : NAN;
+    te_free(n);
+    return ret;
+}
+#endif
+
 
 static void pn (const te_expr *n, int depth, int is_complex) {
     int i, arity;

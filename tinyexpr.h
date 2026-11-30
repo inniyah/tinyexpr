@@ -76,6 +76,7 @@ typedef struct te_variable {
     const void *address;
     int type;
     void *context;
+    const char *unit; /* Only used by the _units functions, e.g. "km/h". */
 } te_variable;
 
 
@@ -115,6 +116,22 @@ te_expr *te_compile_complex(const char *expression, const te_variable *variables
 
 /* Evaluates an expression from either compile function. */
 te_complex te_eval_complex(const te_expr *n);
+
+
+/* Versions with physical units, available when tinyexpr.c is compiled with
+   TE_UNITS. A unit in brackets follows a number (90[km/h]) or stands alone
+   ([m]); bound variables take their unit from te_variable.unit. Dimensions
+   are checked at compile time. The result is expressed in result_unit, or
+   in SI base units if result_unit is NULL. On error, *error is the position
+   of the error as usual, -2 if the result's dimension does not match
+   result_unit, or -3 if result_unit is not a valid unit. */
+
+/* Returns NaN on error. */
+double te_interp_units(const char *expression, const char *result_unit, int *error);
+
+/* Return NULL on error. Evaluate with te_eval or te_eval_complex. */
+te_expr *te_compile_units(const char *expression, const te_variable *variables, int var_count, const char *result_unit, int *error);
+te_expr *te_compile_units_complex(const char *expression, const te_variable *variables, int var_count, const char *result_unit, int *error);
 
 
 #ifdef __cplusplus

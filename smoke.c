@@ -1159,6 +1159,224 @@ void test_complex() {
 }
 
 
+#ifdef TE_UNITS
+static double ufun2(double a, double b) {return a + b;}
+
+void test_units() {
+    test_case cases[] = {
+        /* Conversions. */
+        {"2[km] + 300[m]", 2300},
+        {"1[mi]", 1609.344},
+        {"3[ft] + 1[in]", 0.9398},
+        {"1[h] + 30[min]", 5400},
+        {"1[kWh]", 3.6e6},
+        {"1[atm]", 101325},
+        {"1[dam]", 10},
+        {"1[mg]", 1e-6},
+        {"1[kg]", 1},
+        {"5[kg] * 9.81[m/s^2]", 49.05},
+        {"90[km/h] * 2[h]", 180000},
+        {"20[mA] * 5[kohm]", 100},
+        {"20[mA] * 5[k\xCE\xA9]", 100},
+        {"1[J/(kg*K)] * 2[kg] * 3[K]", 6},
+        {"1[1/s] * 2[s]", 2},
+        {"[m]", 1},
+        {"3 * [km]", 3000},
+        {"-2[m]", -2},
+        {"2.5e3[m]", 2500},
+        {"0x10[m]", 16},
+        {".5 [ m / s ]", 0.5},
+        /* Functions and operators. */
+        {"sin(90[deg])", 1},
+        {"cos(180[\xC2\xB0])", -1},
+        {"sqrt(16[m^2])", 4},
+        {"(27[m^3])^(1/3)", 3},
+        {"pow(4[m^2], 0.5)", 2},
+        {"abs(-3[m])", 3},
+        {"atan2(1[m], 1[m])", 0.785398},
+        {"1[km] > 999[m]", 1},
+        {"1[km] == 1000[m]", 1},
+        {"5[m] % 2[m]", 1},
+        {"(1[m], 2[s])", 2},
+        {"2^3 * [m]", 8},
+        {"!0 + 1", 2},
+    };
+
+    int i;
+    for (i = 0; i < (int)(sizeof(cases) / sizeof(test_case)); ++i) {
+        int err = -99;
+        const double ev = te_interp_units(cases[i].expr, NULL, &err);
+        lok(!err);
+        lfequal(ev / cases[i].answer, 1.0);
+        if (err || fabs(ev / cases[i].answer - 1.0) > 0.001) printf("FAILED: %s (%f, err %d)\n", cases[i].expr, ev, err);
+    }
+
+    /* Results in a requested unit. */
+    struct {const char *expr, *unit; double answer;} conv[] = {
+        {"90[km/h] * 2[h]", "km", 180},
+        {"100[km] / 2[h]", "m/s", 13.8889},
+        {"1[mi]", "km", 1.609344},
+        {"1[atm]", "kPa", 101.325},
+        {"1[\xC2\xB5m]", "nm", 1000},
+        {"1[nm]", "pm", 1000},
+        {"1[J/(kg*K)]", "J/(g*K)", 0.001},
+        {"60[mi/h]", "kn", 52.1386},
+        {"2[m] * 3[m]", "m^2", 6},
+        {"1[s^-1]", "Hz", 1},
+        {"2", "1", 2},
+    };
+    for (i = 0; i < (int)(sizeof(conv) / sizeof(*conv)); ++i) {
+        int err = -99;
+        const double ev = te_interp_units(conv[i].expr, conv[i].unit, &err);
+        lok(!err);
+        lfequal(ev / conv[i].answer, 1.0);
+        if (err || fabs(ev / conv[i].answer - 1.0) > 0.001) printf("FAILED: %s in %s (%f, err %d)\n", conv[i].expr, conv[i].unit, ev, err);
+    }
+
+    /* Errors, at the position where they are found. */
+    struct {const char *expr, *unit; int err;} errors[] = {
+        {"1[m] + 1[s]", NULL, 11},
+        {"sin(1[m])", NULL, 9},
+        {"exp(2[s])", NULL, 9},
+        {"1[furlong]", NULL, 3},
+        {"1[km", NULL, 4},
+        {"1[]", NULL, 3},
+        {"1[m^]", NULL, 5},
+        {"1[m*]", NULL, 5},
+        {"1[(m]", NULL, 5},
+        {"1[m] 2", NULL, 6},
+        {"(1)[m]", NULL, 6},
+        {"!1[m]", NULL, 5},
+        {"1[m] && 1", NULL, 9},
+        {"1[m] < 1[s]", NULL, 11},
+        {"1[m] % 1[s]", NULL, 11},
+        {"2^1[m]", NULL, 6},
+        {"(1[m])^0.2", NULL, 10},
+        {"sqrt(1[m])^3 + 1[m]", NULL, 19},
+        {"atan2(1[m], 1[s])", NULL, 17},
+        {"[m]^(1i)", NULL, 7},
+        {"1[m]", "s", -2},
+        {"1[m]", NULL, 0},
+        {"1", "m", -2},
+        {"1[m]", "parsec", -3},
+        {"1[m]", "", -3},
+    };
+    for (i = 0; i < (int)(sizeof(errors) / sizeof(*errors)); ++i) {
+        int err = -99;
+        const double ev = te_interp_units(errors[i].expr, errors[i].unit, &err);
+        lequal(err, errors[i].err);
+        if (err) lok(ev != ev);
+        if (err != errors[i].err) printf("FAILED: %s (err %d)\n", errors[i].expr, err);
+    }
+
+    /* Brackets need the _units functions. */
+    {
+        int err;
+        lok(te_interp("1[m]", &err) != te_interp("1[m]", &err));
+        lequal(err, 2);
+    }
+
+    /* Bound variables with units. */
+    {
+        double v = 72, t = 30, x = 2;
+        te_variable vars[] = {
+            {"v", &v, TE_VARIABLE, 0, "km/h"},
+            {"t", &t, TE_VARIABLE, 0, "min"},
+            {"x", &x},
+            {"bad", &x, TE_VARIABLE, 0, "furlong"},
+            {"f", ufun2, TE_FUNCTION2},
+        };
+        int err;
+        te_expr *n = te_compile_units("v*t", vars, 5, "km", &err);
+        lok(n);
+        lequal(err, 0);
+        lfequal(te_eval(n), 36);
+        v = 36;
+        lfequal(te_eval(n), 18);
+        te_free(n);
+
+        n = te_compile_units("x^2 * [m] + v*t", vars, 5, "m", &err);
+        lok(n);
+        v = 72;
+        lfequal(te_eval(n), 36004);
+        te_free(n);
+
+        n = te_compile_units("f(1, x)", vars, 5, NULL, &err);
+        lok(n);
+        lfequal(te_eval(n), 3);
+        te_free(n);
+
+        lok(!te_compile_units("v*t", vars, 5, "s", &err));
+        lequal(err, -2);
+        lok(!te_compile_units("x^t", vars, 5, NULL, &err));
+        lok(err > 0);
+        lok(!te_compile_units("[m]^x", vars, 5, NULL, &err));
+        lequal(err, 5);
+        lok(!te_compile_units("bad + 1", vars, 5, NULL, &err));
+        lequal(err, 3);
+        lok(!te_compile_units("f(1[m], 2)", vars, 5, NULL, &err));
+        lok(err > 0);
+
+        /* te_compile ignores the units. */
+        n = te_compile("v*t", vars, 2, &err);
+        lfequal(te_eval(n), 72 * 30);
+        te_free(n);
+    }
+
+    /* Exponentiation associativity. */
+    {
+        int err;
+#ifdef TE_POW_FROM_RIGHT
+        lfequal(te_interp_units("(2[m])^2^3", "m^8", &err), 256);
+        lfequal(te_interp_units("-2[m]^2", "m^2", &err), -4);
+#else
+        lfequal(te_interp_units("(2[m])^2^3", "m^6", &err), 64);
+        lfequal(te_interp_units("-2[m]^2", "m^2", &err), 4);
+#endif
+        lequal(err, 0);
+        lok(te_interp_units("[m]^2^[m]", NULL, &err) != te_interp_units("[m]^2^[m]", NULL, &err));
+        lok(err > 0);
+    }
+
+    /* Complex. */
+    {
+        int err;
+        te_expr *n = te_compile_units_complex("(3[V] + 4i[V]) / 2[ohm]", 0, 0, "mA", &err);
+        lok(n);
+        te_complex r = te_eval_complex(n);
+        lfequal(creal(r), 1500);
+        lfequal(cimag(r), 2000);
+        te_free(n);
+
+        n = te_compile_units_complex("sqrt(-4[m^2])", 0, 0, "cm", &err);
+        r = te_eval_complex(n);
+        lfequal(creal(r), 0);
+        lfequal(cimag(r), 200);
+        te_free(n);
+
+        n = te_compile_units_complex("abs(3[m] + 4i[m]) + re(1[m]+1i[m])", 0, 0, "m", &err);
+        lok(n);
+        lfequal(creal(te_eval_complex(n)), 6);
+        te_free(n);
+
+        te_complex z = 2;
+        te_variable vars[] = {{"z", &z, TE_VARIABLE, 0, "km"}};
+        n = te_compile_units_complex("(z^2)^(1/2) + 1i[m]", vars, 1, "m", &err);
+        lok(n);
+        r = te_eval_complex(n);
+        lfequal(creal(r), 2000);
+        lfequal(cimag(r), 1);
+        te_free(n);
+
+        lok(!te_compile_units_complex("[m]^(1+i)", 0, 0, NULL, &err));
+        lok(err > 0);
+        lok(!te_compile_units_complex("1[m] + 1[s]", 0, 0, NULL, &err));
+        lok(err > 0);
+    }
+}
+#endif
+
+
 
 int main(int argc, char *argv[])
 {
@@ -1178,6 +1396,9 @@ int main(int argc, char *argv[])
     lrun("Number", test_number);
     lrun("Locale", test_locale);
     lrun("Complex", test_complex);
+#ifdef TE_UNITS
+    lrun("Units", test_units);
+#endif
     lresults();
 
     return lfails != 0;
